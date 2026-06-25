@@ -1,0 +1,8 @@
+attrs==26.1.0
+cirq-core==1.6.1
+networkx==3.6.1
+numpy==2.4.6
+qiskit==2.3.0
+qiskit-aer==0.17.2
+qualtran==0.7.0
+sympy==1.14.0

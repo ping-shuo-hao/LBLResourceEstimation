@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+
+# TRBO submodule (not part of base version)
+synthesis/trbo/
+synthesis/trbo_synthesizer.py
+
+# Generated test outputs
+tests/qft3_comparison_results*.txt
+tests/qft3_callgraph*.svg
+tests/qft3_comparison_results.txt
+
+# TRBO circuits
+data/circuits/*_trbo.qasm
+
+# OS
+.DS_Store
