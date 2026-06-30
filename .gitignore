@@ -7,6 +7,10 @@ __pycache__/
 dist/
 build/
 
+# Old split estimator folders (superseded by qualtran_estimator.py / azure_estimator.py)
+estimation/logical/
+estimation/physical/
+
 # TRBO submodule (not part of base version)
 synthesis/trbo/
 synthesis/trbo_synthesizer.py
@@ -15,6 +19,8 @@ synthesis/trbo_synthesizer.py
 tests/qft3_comparison_results*.txt
 tests/qft3_callgraph*.svg
 tests/qft3_comparison_results.txt
+tests/*.csv
+tests/*.png
 
 # TRBO circuits
 data/circuits/*_trbo.qasm

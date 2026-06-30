@@ -2,107 +2,134 @@
 
 A pipeline for estimating the physical resources (qubits, time, error) required to run quantum circuits on fault-tolerant hardware using surface codes.
 
+Two independent backends are supported and can be compared side-by-side:
+
+| Backend | Module | Entry point |
+|---|---|---|
+| **Qualtran** | `estimation/qualtran_estimator.py` | Bloq call graph + Gidney-Fowler surface code model |
+| **Azure RE** | `estimation/azure_estimator.py` | Q# compiler + Microsoft PSSPC physical model |
+
 ---
 
-## Architecture Overview
+## Repository Structure
 
 ```
-data/circuits/          QASM circuit files (input)
-      │
-      ▼
-synthesis/
-  circuit_loader.py     Load QASM → Qiskit QuantumCircuit
-  qiskit_transpiler.py  Decompose arbitrary gates → QUALTRAN_BASIS_GATES
-      │
-      ▼
+data/circuits/                   QASM 2.0 circuit files (input)
 estimation/
-  qualtran_estimator.py Convert circuit → Qualtran CompositeBloq
-                        Estimate logical gate counts
-                        Estimate physical space/time via surface code model
-      │
-      ▼
-tests/
-  test_qualtran_estimation.py   End-to-end example pipeline
+  qualtran_estimator.py          Qualtran-based logical + physical estimation
+  azure_estimator.py             Azure Resource Estimator logical + physical estimation
+notebooks/
+  resource_estimation_tutorial.ipynb  End-to-end tutorial: load QASM → both estimators
+synthesis/
+  circuit_loader.py              Load QASM → Qiskit QuantumCircuit
+  qiskit_transpiler.py           Decompose arbitrary gates → Qualtran basis gates
+requirements.txt
 ```
 
 ---
 
-## Pipeline
+## Quickstart
 
-### 1. Load
 ```python
-from synthesis.circuit_loader import load_qasm
-circuit = load_qasm("data/circuits/qft_3.qasm")
+from qiskit import qasm2
+circuit = qasm2.load("data/circuits/qft_3.qasm")
 ```
-Reads a QASM file and returns a Qiskit `QuantumCircuit`.
 
-### 2. Transpile
+### Qualtran estimator
+
 ```python
-from synthesis.qiskit_transpiler import qiskit_transpile, QUALTRAN_BASIS_GATES
-transpiled = qiskit_transpile(circuit, basis_gates=QUALTRAN_BASIS_GATES)
+from estimation.qualtran_estimator import (
+    qiskit_to_composite_bloq,
+    logical_estimate,
+    compute_total_t_count,
+    physical_estimate,
+    DEFAULT_PHYSICAL_MODEL,
+)
+
+bloq  = qiskit_to_composite_bloq(circuit, eps=1e-3)
+algo  = logical_estimate(bloq)            # AlgorithmSummary
+t     = compute_total_t_count(algo, error_budget=1e-3)
+phys  = physical_estimate(algo)           # dict: physical_qubits, duration_hr, ...
 ```
-Decomposes arbitrary gates (e.g. `u3`, `sx`) into the gate set that Qualtran understands.
-If the circuit already uses `QUALTRAN_BASIS_GATES`, this is a no-op.
 
-> **Note:** `qiskit_to_composite_bloq` will auto-transpile with a warning if unsupported gates are detected, so this step can be skipped — but calling it explicitly is recommended for clarity.
+### Azure Resource Estimator
 
-### 3. Convert to Bloq
 ```python
-from estimation.qualtran_estimator import qiskit_to_composite_bloq
-bloq = qiskit_to_composite_bloq(transpiled)
-```
-Converts the Qiskit circuit gate-by-gate into a Qualtran `CompositeBloq` with full data-flow wiring. Angle-aware Rz classification maps special angles (π/4, π/2, π, …) to exact Clifford/T gates instead of counting them as arbitrary rotations.
+from estimation.azure_estimator import (
+    estimate,
+    estimate_from_counts,
+    compute_total_t_count,
+    physical_estimate_from_counts,
+    DEFAULT_PARAMS,
+)
 
-### 4. Estimate physical resources
-```python
-from estimation.qualtran_estimator import physical_estimate
-result = physical_estimate(bloq)
-```
-Returns a dict with logical gate counts and physical resource estimates under the CCZ2T surface code model (Gidney & Fowler 2018):
-
-| Key | Description |
-|---|---|
-| `t_count` | Number of T gates |
-| `toffoli_count` | Number of Toffoli/CCZ gates |
-| `and_count` | Number of And gates (4 T gates each) |
-| `rotation_count` | Number of arbitrary Rz rotations |
-| `clifford_count` | Number of Clifford gates (free in surface code) |
-| `measurement_count` | Number of measurements |
-| `n_algo_qubits` | Logical qubit count |
-| `physical_qubits` | Total physical qubits (factory + data block) |
-| `duration_hr` | Wall-clock time in hours |
-| `qubit_hours` | Space-volume (physical_qubits × duration_hr) |
-| `error` | Total failure probability |
-
----
-
-## Physical Cost Model
-
-The default model (`DEFAULT_PHYSICAL_MODEL`) uses:
-- **Factory:** CCZ2T (catalyzed CCZ→2T magic state distillation, Gidney & Fowler 2018)
-- **Hardware:** physical error rate `1e-3`, cycle time `1 µs`
-- **Data block:** code distance `d=17`
-
-To use a custom model:
-```python
-from qualtran.surface_code import PhysicalCostModel
-model = PhysicalCostModel.make_gidney_fowler(data_d=25)
-result = physical_estimate(bloq, model=model)
+result = estimate(circuit)                          # full Azure RE result dict
+counts = dict(result['logicalCounts'])              # logical gate counts
+t      = compute_total_t_count(counts)             # total T states (Azure native)
+phys   = physical_estimate_from_counts(counts)     # dict: physical_qubits, runtime_ns, ...
 ```
 
 ---
 
-## Supported Gate Set (`QUALTRAN_BASIS_GATES`)
+## Qualtran Estimator — Function Reference
 
-`h`, `x`, `y`, `z`, `s`, `sdg`, `t`, `tdg`, `cx`, `cz`, `ccx`, `swap`, `rz`, `measure`
+**`qiskit_to_composite_bloq(circuit, eps=1e-11)`**
+Converts a Qiskit `QuantumCircuit` gate-by-gate into a Qualtran `CompositeBloq`.
+Special-angle Rz gates are mapped to exact T/S/Z gates; remaining rotations are counted as arbitrary rotations with synthesis precision `eps`.
+
+**`logical_estimate(bloq)`**
+Traverses the bloq call graph and returns an `AlgorithmSummary` with fields:
+`n_algo_qubits`, `n_logical_gates.t`, `.rotation`, `.toffoli`, `.clifford`, `.measurement`, `n_rotation_layers`.
+
+**`compute_total_t_count(algo, error_budget=1e-3)`**
+Converts the `AlgorithmSummary` into a single total T-gate count.
+Rotations are priced using the Beverland formula; Toffoli/CCZ at 4 T each.
+
+**`physical_estimate(algo, model=DEFAULT_PHYSICAL_MODEL)`**
+Maps logical gate counts onto a surface code hardware model.
+Returns `physical_qubits`, `duration_hr`, `qubit_hours`, `error`.
+
+**`DEFAULT_PHYSICAL_MODEL`** — `PhysicalCostModel.make_gidney_fowler(data_d=17)`:
+CCZ2T magic state factory, physical error rate `1e-3`, cycle time `1 µs`, code distance `d=17`.
+Swap for `make_beverland_et_al(data_d=d, factory_ds=(d_X, d_Z, d_m))` to use the 15-to-1 T factory.
 
 ---
 
-## Running the Example
+## Azure Estimator — Function Reference
 
-```bash
-python -m tests.test_qualtran_estimation
-```
+**`estimate(circuit, params=DEFAULT_PARAMS)`**
+Runs the full Azure RE pipeline once (Q# compiler → physical model) and returns the complete result dict.
+Top-level keys: `logicalCounts`, `physicalCounts`, `logicalQubit`, `tfactory`, `errorBudget`.
+
+**`estimate_from_counts(counts, params=DEFAULT_PARAMS)`**
+Same as `estimate()` but takes a pre-computed logical counts dict instead of a circuit.
+Useful for passing Qualtran's `AlgorithmSummary` values directly.
+
+**`compute_total_t_count(counts, params=DEFAULT_PARAMS)`**
+Reads `numTstates` from Azure RE's own breakdown — the total T-state count including literal T gates, rotation synthesis, and CCZ/CCiX decomposition. No manual formula applied.
+
+**`t_count_per_rotation(counts, params=DEFAULT_PARAMS)`**
+Returns Azure's per-rotation T-gate cost (formula from arXiv:2203.10064), allocated from the error budget.
+
+**`physical_estimate_from_counts(counts, params=DEFAULT_PARAMS)`**
+Returns physical resource summary: `physical_qubits`, `runtime_ns`, `logical_error_rate`, `code_distance`.
+
+**`DEFAULT_PARAMS`** — `EstimatorParams()`:
+surface_code QEC, `qubit_gate_ns_e3` hardware model, `error_budget=0.001`.
+Configurable fields: `params.error_budget`, `params.qubit_params.name`, `params.qec_scheme.name`.
+
+Qubit model options: `qubit_gate_ns_e3`, `qubit_gate_ns_e4`, `qubit_gate_us_e3`, `qubit_gate_us_e4`, `qubit_maj_ns_e4`, `qubit_maj_ns_e6`.
+QEC scheme options: `surface_code`, `floquet_code`.
+
+---
+
+## Tutorial Notebook
+
+`notebooks/resource_estimation_tutorial.ipynb` walks through the full pipeline:
+1. Load a QASM file with `qiskit.qasm2.load()`
+2. Run the Qualtran estimator — logical counts, T-gate analysis, physical estimate with CCZ2T vs 15-to-1 factory comparison
+3. Run the Azure RE estimator — full result, logical counts, T factory breakdown, physical costs
+4. Side-by-side comparison with matched code distance
 
 ---
 
