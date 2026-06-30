@@ -20,9 +20,6 @@ estimation/
   azure_estimator.py             Azure Resource Estimator logical + physical estimation
 notebooks/
   resource_estimation_tutorial.ipynb  End-to-end tutorial: load QASM → both estimators
-synthesis/
-  circuit_loader.py              Load QASM → Qiskit QuantumCircuit
-  qiskit_transpiler.py           Decompose arbitrary gates → Qualtran basis gates
 requirements.txt
 ```
 
