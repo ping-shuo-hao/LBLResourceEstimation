@@ -128,3 +128,35 @@ BONUS: hybrid beats PURE non-blocking at several mid-k points
 mixed mode outperforms both endpoints, i.e. hybrid scheduling is not
 just interpolation. Verification suite re-passed after every round
 (110 cases).
+
+## Rounds 6–12 — transition-zone refinement (03:40)
+
+Instrumentation showed the k=4–8 bumps were mode THRASH: the
+wait-for-host rule never fired (free <= g_reserve almost always in a
+small pool => "tight" => instant fallback; 19–36 fallbacks/run), and
+grants+fallbacks churned. Iterations:
+
+- **It6 (threshold grid):** variants over (tight-bound, min-free-to-
+  grant) on 4 circuits x k∈{4,6,8}. Winner C(G,2): keep tightness at
+  g_reserve but require >= 2 free sites to grant a host — never convert
+  the last spare patch into a host. Zone means 1.022/0.970/0.959 ->
+  1.005/0.968/0.948.
+- **It7 (adopt + full sweep):** zone improved but k>=16 REGRESSED
+  (0.745->0.805 at k=24): the >=2 rule blocks the last grant of
+  admission bursts even when generation is idle.
+- **It8 (conditional guard, all-demands):** relax when no generation
+  demand pending — barely moved; "pending" included prefetch, which is
+  almost always nonzero.
+- **It9 (hard-demands-only guard):** pending = corrections without a
+  site, only. BEST OF BOTH: k=4/6/8 = 0.963/0.912/0.909 with k=12..48
+  fully recovered (0.843/0.795/0.747/0.698). Adopted.
+- **It10/11 (score variants):** dependents penalty (dep_w=50) and
+  tail-gated marks — no gain (every rotation here has tail >= 1;
+  dep_w trades k=4 for k=8). Reverted to v1 score.
+- **It12 (exact state census):** g_reserve from per-angle
+  E[states] = 2(1 - 2^-m) census instead of flat 1.5 (tlike = 1).
+  k=4: 0.963 -> 0.946, k=8: 0.909 -> 0.902, large-k unchanged. Adopted
+  as default.
+
+Current criteria status: worst k<=3 = 1.008; k=4 = 0.946; monotone to
+0.698 at k=48. Hybrid beats pure non-blocking at several mid-k points.

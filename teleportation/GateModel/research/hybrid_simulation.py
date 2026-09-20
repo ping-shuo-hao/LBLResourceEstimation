@@ -58,7 +58,8 @@ class HybridResult:
 
 def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000, plan=None, h_frac=1.0,
-             speculation=True, racing=True):
+             speculation=True, racing=True,
+             tight_free_max=None, grant_min_free=2):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -73,7 +74,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
 
     if plan is None:
         plan = make_plan(dag, comp, k, r, fac.expected_prepare_rounds(0.123),
-                         h_frac=h_frac)
+                         h_frac=h_frac, n_bar=None)
 
     asap = dag.level                        # cascade grouping (baseline rule)
     from teleportation.GateModel.baseline_scheduling import alap_scores
@@ -379,6 +380,10 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             last_end = max(last_end, t + 2 * r)
 
         # ---- admissions (mode decision happens HERE) ---------------------------
+        gen_pending = any(                       # HARD demands only:
+            g["phase"] in ("ready_merge", "std_pending")   # corrections
+            and not sites_for((j, g["kr"]))                # without a site
+            for j, g in gad.items())
         admissible = []
         for j, g in gad.items():
             if g["phase"] != "unadmitted" or indeg[j] > 0:
@@ -428,7 +433,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 g["mode"] = "standard"
                 last_end = max(last_end, t + r)
                 continue
-            if j in granted and free_now:            # PARALLEL
+            if j in granted and free_now and \
+                    (len(free_now) >= grant_min_free or not gen_pending):
                 host = free_now.pop(0)
                 hosts_in_use += 1
                 stats["par_grants"] += 1
@@ -443,8 +449,10 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 continue
             # marked but not granted: WAIT for a host unless the pool is
             # tight (fallback = schedule-time mode reassignment)
+            tight_bound = (plan.g_reserve if tight_free_max is None
+                           else tight_free_max)
             pool_tight = (plan.h_max == 0
-                          or len(free_now) <= plan.g_reserve)
+                          or len(free_now) <= tight_bound)
             if j in plan.marks and g["kind"] == "general" and                     plan.h_max > 0 and not pool_tight:
                 stats["host_waits"] = stats.get("host_waits", 0) + 1
                 continue                              # retry next boundary

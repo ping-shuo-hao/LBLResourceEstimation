@@ -57,7 +57,7 @@ def clifford_tail(dag, j, is_rot):
 
 
 def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
-              h_frac=1.0):
+              h_frac=1.0, dep_w=0, require_tail=0):
     """Compute the host budget and score-ranked marks for pool size k."""
     n = len(dag.nodes)
     is_rot = [nd.needs_magic for nd in dag.nodes]
@@ -71,6 +71,24 @@ def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
     # generation reserve: patches needed to sustain the balanced demand rate
     # (cap_bal rotations/layer x n_bar states each x E_prep cycles of patch
     # time per state), floor 1 whenever any rotation exists.
+    if n_bar is None:                    # exact per-angle census:
+        import math as _m                # E[states] = 2(1 - 2^-m), m =
+        tot, cnt = 0.0, 0                # doublings to reach Clifford
+        for j, a in comp.annotations.items():
+            if a.kind != "general":
+                tot += 1.0               # tlike consume exactly one state
+                cnt += 1
+                continue
+            th, m2 = a.theta, 0
+            while m2 < 30:
+                th *= 2
+                m2 += 1
+                kk = th / (_m.pi / 2)
+                if abs(kk - round(kk)) <= 1e-9:
+                    break
+            tot += 2 * (1 - 2 ** -m2)
+            cnt += 1
+        n_bar = tot / cnt if cnt else 1.5
     e_cycles = expected_prep_rounds / r
     g_reserve = (max(1, math.ceil(cap_bal * n_bar * e_cycles))
                  if any(is_rot) else 0)
@@ -100,7 +118,9 @@ def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
         feat = dict(tail=tail, rem=rem[j], slack=slack,
                     dependents=dependents[j])
         plan.features[j] = feat
-        # v1 score: unblocked work first, critical (low slack) second
-        plan.score[j] = tail * 100 - slack
-        plan.marks.add(j)
+        # score: unblocked work first, critical (low slack) second,
+        # frame-coupling readers (dependents) penalized
+        plan.score[j] = tail * 100 - slack - dep_w * dependents[j]
+        if tail >= require_tail:
+            plan.marks.add(j)
     return plan
