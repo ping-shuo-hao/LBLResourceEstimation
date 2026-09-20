@@ -52,9 +52,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Gate_tracking import compile_frames     # noqa: E402
-from teleportation.GateModel.rz_factory import (                     # noqa: E402
-    RzFactoryModel, is_clifford_angle)
+from teleportation.GateModel.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.rz_layer_balance import balanced_layers  # noqa: E402
+
+
+def is_clifford_angle_sim(theta: float, atol: float = 1e-9) -> bool:
+    """Simulation-layer angle classification: symmetric distance to the
+    nearest multiple of pi/2, matching dag._needs_magic. The SINGLE policy
+    for gadget/rung/correction decisions; the factory is constructed with
+    clifford_check=False and never classifies angles itself."""
+    kk = theta / (math.pi / 2)
+    return abs(kk - round(kk)) <= atol
+
+
+def clifford_residual(theta: float):
+    """Decompose a Clifford-classified residual into an explicit Clifford
+    op: 'S' / 'SDG' (1 cycle) or None (identity / Z -> Pauli frame, zero
+    cycles; unreachable by RUS doubling from a non-Clifford rung, handled
+    for completeness)."""
+    m = round(theta / (math.pi / 2)) % 4
+    return {0: None, 1: "S", 2: None, 3: "SDG"}[m]
 
 
 @dataclass
@@ -82,7 +99,7 @@ class SimResult:
     total_rounds: int
 
 
-def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
+def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=200_000, speculation=True, racing=True):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
@@ -92,13 +109,22 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
     for lay, members in enumerate(layers):
         for j in members:
             layer_of[j] = lay
-    n = 1 + max(q for nd in dag.nodes for q in nd.qubits)
-    fac = RzFactoryModel(d_factory, p, rng=seed)
+    n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
+    fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xC0FFEE)
     lead = max(1, round(fac.expected_prepare_rounds(0.123) / r))
 
     ann = comp.annotations
     kind = {j: ann[j].kind if j in ann else None for j in range(nnode)}
+    n_general = sum(1 for a in ann.values() if a.kind == "general")
+    n_tlike = len(ann) - n_general
+    if n_general and k < 2:
+        raise ValueError(
+            f"infeasible: {n_general} general rotation(s) need k >= 2 "
+            f"(one host + one factory patch), got k={k}")
+    if n_tlike and k < 1:
+        raise ValueError(
+            f"infeasible: {n_tlike} t-like rotation(s) need k >= 1, got k={k}")
 
     def gadget_theta(j):
         a = ann[j]
@@ -223,11 +249,17 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
                         last_end = max(last_end, t + r)
                     else:                                            # fail
                         g["kr"] += 1
-                        if g["kr"] > max_rungs or is_clifford_angle(rung_angle(g)):
+                        if is_clifford_angle_sim(rung_angle(g)):
                             discard_job((j, g["kr"]), t)
-                            g["phase"], g["until"] = "cliff_corr", t + r
-                            add_seg(aq(g["host"]), t, t + r,
-                                    f"Clifford correction Rz({rung_angle(g):.3f})")
+                            op = clifford_residual(rung_angle(g))
+                            if op is None:       # I / Z residual: Pauli frame
+                                g["phase"], g["until"] = "xmeas", t + r
+                                add_seg(aq(g["host"]), t, t + r,
+                                        f"MX({aq(g['host'])})")
+                            else:                # S / SDG: 1 explicit cycle
+                                g["phase"], g["until"] = "cliff_corr", t + r
+                                add_seg(aq(g["host"]), t, t + r,
+                                        f"{op}({aq(g['host'])})")
                             anc[g["host"]]["until"] = t + r
                             last_end = max(last_end, t + r)
                         else:
@@ -309,8 +341,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
                 if g["kind"] == "general" and g["phase"] in ("cx", "ready_merge",
                                                              "merging"):
                     nxt = g["kr"] + 1
-                    if nxt <= max_rungs and \
-                            not is_clifford_angle(g["theta"] * 2 ** (nxt - 1)) \
+                    if not is_clifford_angle_sim(g["theta"] * 2 ** (nxt - 1)) \
                             and (j, nxt) not in in_flight:
                         specs.append(j)
         jobs = ([("corr", j) for j in stalled] + [("start", j) for j in starts]
@@ -439,7 +470,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
                 close_wait(aq(i), t)
                 anc[i] = {"role": "idle", "until": 0, "job": None}
     else:
-        raise RuntimeError("runaway simulation — raise max_cycles?")
+        raise RuntimeError(
+            f"runaway simulation at cycle {max_cycles}: "
+            f"pending gadgets={len(gad)}, "
+            f"free={sum(a['role'] == 'idle' for a in anc)}, "
+            f"held={sum(a['role'] == 'holding' for a in anc)}, "
+            f"executed={sum(executed)}/{nnode}")
 
     for q in list(waits):
         close_wait(q, last_end)

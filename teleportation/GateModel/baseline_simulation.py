@@ -34,24 +34,29 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
-from teleportation.GateModel.rz_factory import (                     # noqa: E402
-    RzFactoryModel, is_clifford_angle)
-from teleportation.GateModel.simulation import Record, IDLE, SimResult  # noqa: E402
+from teleportation.GateModel.rz_factory import RzFactoryModel        # noqa: E402
+from teleportation.GateModel.simulation import (                     # noqa: E402
+    Record, IDLE, SimResult, is_clifford_angle_sim, clifford_residual)
 from teleportation.GateModel.baseline_scheduling import (            # noqa: E402
     Pending, alap_scores, demand_cascade, racing_cap)
 
 
-def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
+def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000):
     dag = GateDAG(circuit)
     nnode = len(dag.nodes)
-    n = 1 + max(q for nd in dag.nodes for q in nd.qubits)
-    fac = RzFactoryModel(d_factory, p, rng=seed)
+    n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
+    fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xBA5E11E)
 
     asap = dag.level
     alap = alap_scores(dag)
     is_rot = [nd.needs_magic for nd in dag.nodes]
+    n_rot = sum(is_rot)
+    if n_rot and k < 1:
+        raise ValueError(
+            f"infeasible: {n_rot} rotation(s) need k >= 1 factory site(s), "
+            f"got k={k}")
 
     segs = [[] for _ in range(n + k)]
     waits = {}
@@ -163,13 +168,18 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
                 else:                                                # fail
                     g["kr"] += 1                     # correction inserted as
                     g["phase"] = "pending"           # the qubit's front gate
-                    if g["kr"] > max_rungs or is_clifford_angle(rung_angle(g)):
+                    if is_clifford_angle_sim(rung_angle(g)):
                         discard((j, g["kr"]), t)
+                        if clifford_residual(rung_angle(g)) is None:
+                            finish(j, t)         # I/Z residual: Pauli frame
+                            g["phase"] = "done"
+                            del gad[j]
+                            continue
                         q = dag.nodes[j].qubits[0]
                         if data_busy[q] <= t:
+                            op = clifford_residual(rung_angle(g))
                             g["phase"], g["until"] = "cliff_corr", t + r
-                            add_seg(q, t, t + r,
-                                    f"Clifford correction Rz({rung_angle(g):.3f})")
+                            add_seg(q, t, t + r, f"{op}({q})")
                             data_busy[q] = t + r
                             last_end = max(last_end, t + r)
                         else:
@@ -178,9 +188,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
             if g["phase"] == "cliff_wait":
                 q = dag.nodes[j].qubits[0]
                 if data_busy[q] <= t:
+                    op = clifford_residual(rung_angle(g))
                     g["phase"], g["until"] = "cliff_corr", t + r
-                    add_seg(q, t, t + r,
-                            f"Clifford correction Rz({rung_angle(g):.3f})")
+                    add_seg(q, t, t + r, f"{op}({q})")
                     data_busy[q] = t + r
                     last_end = max(last_end, t + r)
 
@@ -227,7 +237,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
         pending = [Pending(j, g["kr"], g["theta"], g["phase"] == "pending")
                    for j, g in gad.items()
                    if g["phase"] in ("pending", "inject")]
-        demands = demand_cascade(pending, asap, alap, max_rungs)
+        demands = demand_cascade(pending, asap, alap)
         free = [i for i, a in enumerate(anc) if a["role"] == "idle"]
 
         def launch(site, job, angle):
@@ -274,7 +284,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0, max_rungs=20,
                 cut_future(aq(i), t)
                 anc[i] = {"role": "idle", "until": 0, "job": None}
     else:
-        raise RuntimeError("runaway baseline simulation")
+        raise RuntimeError(
+            f"runaway baseline simulation at cycle {max_cycles}: "
+            f"pending gadgets={len(gad)}, "
+            f"free={sum(a['role'] == 'idle' for a in anc)}, "
+            f"held={sum(a['role'] == 'holding' for a in anc)}, "
+            f"executed={sum(executed)}/{nnode}")
 
     for q in list(waits):
         close_wait(q, last_end)
