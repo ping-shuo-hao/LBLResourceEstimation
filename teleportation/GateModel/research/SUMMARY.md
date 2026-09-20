@@ -345,3 +345,23 @@ sweeps: ZERO (identical numbers — Clifford-interleaved chains never
 co-ready back-to-back rotations); only pure-Rz synthetics triggered it.
 Final k=48 improvements vs baseline stand: hybrid 31.1% / pure 27.9%
 mean; best cells qft_8 45.3%, qaoa 42.4%; hybrid/pure at k>=16 = 0.976.
+
+## Round 26 — simplification pass (user decisions)
+
+**H = k − G everywhere (soft ramp removed).** Measured cost of dropping
+the ramp, 8 circuits x 5 seeds: identical at k>=7 and at k<=4; the whole
+effect is the surplus-1/2 band — k=5 mean 0.995 -> 1.009, k=6 0.975 ->
+0.981, worst-case circuit at k<=6 degrades 1.016 -> 1.049. Full
+12-circuit sweep after adoption: k=2..48 = 0.942 0.942 0.940 0.955
+0.932 0.921 0.911 0.877 0.822 0.795 0.759 0.719 0.689; worst at k<=3
+still 1.009. Accepted for simplicity; restoring the ramp is one line if
+the k=5-6 band ever matters.
+
+**Planner reduced to the score actually used.** Removed clifford_tail,
+slack, the frame-coupling `dependents` penalty (all weight 0 in the
+adopted policy), the `plan.features` dict, the `dep_w`/`require_tail`
+ablation knobs, and `make_plan_profile` (Strategy 2, closed as
+redundant in round 13). What remains: cap_bal -> G -> H, plus
+score[j] = rem[j] (longest remaining path, r rounds per gate) and
+`expected_states()` for the census. Nothing outside the planner
+referenced the removed pieces; 110-case battery re-passed unchanged.
