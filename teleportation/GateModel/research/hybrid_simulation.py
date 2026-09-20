@@ -60,7 +60,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000, plan=None, h_frac=1.0,
              speculation=True, racing=True,
              tight_free_max=1, grant_min_free=2,
-             dynamic_budget=False, cascade="baseline"):
+             dynamic_budget=False, cascade="balanced-large"):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -80,6 +80,14 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     asap = dag.level                        # cascade grouping (baseline rule)
     from teleportation.GateModel.baseline_scheduling import alap_scores
     alap = alap_scores(dag)
+    if cascade == "balanced-large" and plan is not None and \
+            plan.h_max >= 2 * max(1, plan.g_reserve):
+        from teleportation.GateModel.rz_layer_balance import balanced_layers
+        _lay = balanced_layers(dag)
+        asap = [0] * nnode
+        for _l, _members in enumerate(_lay):
+            for _j in _members:
+                asap[_j] = _l
 
     # -- per-qubit timelines ---------------------------------------------------
     segs = [[] for _ in range(n + k)]

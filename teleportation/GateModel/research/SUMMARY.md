@@ -311,3 +311,15 @@ neutral at best. Remaining open items: (1) hybrid-vs-pure residual on
 rotation-dense circuits at k=16–24; (2) tlike gadget asymmetry vs the
 baseline (quantified at 0.79–0.80 on cdkm); (3) frame-gating fidelity
 if instant coins are ever revisited.
+
+## Round 24 — regime-switched cascade grouping (06:40, ADOPTED)
+
+The open pure-gap item yielded to the untested variant: keep the ASAP
+grouping (baseline-identical) while H < 2·G, but switch the demand
+cascade's GROUPING to balanced layers once H >= 2·G — the pure
+protocol's demand shaping, applied only where the mode mix is mostly
+parallel. It21's failure was tiers, not grouping. Gains at k>=16 with
+zero effect below the threshold: full 12-circuit sweep means now
+k=2..48: 0.942 0.942 0.940 0.946 0.929 0.917 0.915 0.877 0.822 0.795
+0.759 0.719 0.689 (was 0.844/0.783/0.715 at 16/24/48). Worst k<=3
+unchanged at 1.009; battery re-passed. Final iteration count: 24.
