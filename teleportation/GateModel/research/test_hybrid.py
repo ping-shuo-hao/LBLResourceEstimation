@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""Correctness verification for hybrid_simulation (Step 1 of the loop).
+
+Two layers, >100 cases total:
+  A. scripted scenarios — coins and factory traces are CONTROLLED
+     (subclass + patch, as in the user's round-2 harness) so every
+     semantic branch is forced and asserted individually;
+  B. randomized fuzz — random synthetic Clifford+rz circuits across pool
+     sizes with the real stochastic factory; structural invariants and
+     termination on every run.
+Aggregate branch checklist at the end: every counter/label class that
+corresponds to a code branch must have been exercised somewhere.
+"""
+
+import math
+import random
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+import teleportation.GateModel.research.hybrid_simulation as hs      # noqa: E402
+from teleportation.GateModel.research.hybrid_planner import Plan     # noqa: E402
+from teleportation.GateModel.rz_factory import PrepareTrace          # noqa: E402
+
+HDR = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[%d];\n'
+
+
+def build(nq, body):
+    return HDR % nq + body
+
+
+CASES = 0
+AGG = dict(ops=set(), stats_hit=set())
+
+
+def run(circ, k, r=17, seed=0, coins=None, traces=None, exp_rounds=34,
+        plan=None, **kw):
+    """Run hybrid sim, optionally with scripted coins / factory traces."""
+    global CASES
+    CASES += 1
+    OrigF = hs.RzFactoryModel
+    OrigR = random.Random
+
+    class F(OrigF):
+        _i = [0]
+        def sample_prepare_trace(self, angle):
+            if traces is None:
+                return super().sample_prepare_trace(angle)
+            tr = traces[F._i[0] % len(traces)]
+            F._i[0] += 1
+            return PrepareTrace(tuple(tr))
+        def expected_prepare_rounds(self, angle):
+            return exp_rounds if traces is not None else \
+                super().expected_prepare_rounds(angle)
+
+    class Coin:
+        def __init__(self, s): self.rng, self.i = OrigR(s), 0
+        def random(self):
+            if coins is None:
+                return self.rng.random()
+            v = 0.0 if coins[self.i % len(coins)] else 0.75
+            self.i += 1
+            return v
+
+    with patch.object(hs, "RzFactoryModel", F), \
+         patch.object(hs, "random", type("m", (), {"Random": Coin})):
+        res = hs.simulate(circ, k=k, r=r, seed=seed, plan=plan, **kw)
+    check_invariants(res)
+    for cyc in res.history:
+        for row in cyc:
+            for rec in row.values():
+                AGG["ops"].add(rec.operation.split("(")[0])
+    for key, v in res.stats.items():
+        if isinstance(v, int) and v > 0:
+            AGG["stats_hit"].add(key)
+    return res
+
+
+def check_invariants(res):
+    assert len(res.history) == res.cycles
+    assert all(len(c) == res.r for c in res.history)
+    assert all(set(row) == set(range(res.n + res.k))
+               for c in res.history for row in c)
+    prev = {}
+    for c in res.history:
+        for row in c:
+            for q, rec in row.items():
+                if q in prev and prev[q].operation == rec.operation \
+                        and rec.operation != "Idle" and prev[q].duration > 0:
+                    assert rec.duration == prev[q].duration - 1
+            prev = dict(row)
+
+
+def ops_on(res, q):
+    out = []
+    for c, cyc in enumerate(res.history):
+        for rr, row in enumerate(cyc):
+            out.append((c * res.r + rr, row[q].operation))
+    return out
+
+
+def first_round(res, q, prefix):
+    for t, op in ops_on(res, q):
+        if op.startswith(prefix):
+            return t
+    return None
+
+
+def anc_first(res, prefix):
+    """Earliest round any ANCILLA qubit shows an op with this prefix."""
+    best = None
+    for q in range(res.n, res.n + res.k):
+        t = first_round(res, q, prefix)
+        if t is not None and (best is None or t < best):
+            best = t
+    return best
+
+
+def plan_all_parallel(circ, k):
+    import teleportation.dag as dg
+    dag = dg.GateDAG(circ)
+    from teleportation.GateModel.Gate_tracking import compile_frames
+    comp = compile_frames(dag)
+    p = Plan(h_max=k, g_reserve=0)
+    for j, a in comp.annotations.items():
+        if a.kind == "general":
+            p.marks.add(j)
+            p.score[j] = 1
+    return p
+
+
+def plan_none_parallel():
+    return Plan(h_max=0, g_reserve=0)
+
+
+# ---------------------------------------------------------------- scenarios --
+
+def s01_standard_blocks_data():
+    """Standard mode: data blocked 2 cycles per rung; successor H waits."""
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=1, coins=[True], traces=[[1]], plan=plan_none_parallel())
+    inj = first_round(res, 0, "Inject")
+    h = first_round(res, 0, "H(")
+    assert inj is not None and h is not None and h >= inj + 2 * res.r
+    assert res.stats["std_rungs"] == 1 and res.stats["par_rungs"] == 0
+
+
+def s02_parallel_frees_data():
+    """Parallel mode: successor H starts 1 cycle after CX; MX frees host."""
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=4, coins=[True], traces=[[1]],
+              plan=plan_all_parallel(c, 4))
+    cx = first_round(res, 0, "CX(")
+    h = first_round(res, 0, "H(")
+    assert cx is not None and h == cx + res.r, (cx, h)
+    assert res.stats["par_grants"] == 1
+    assert anc_first(res, "MX") is not None
+    assert anc_first(res, "Merge") is not None
+
+
+def s03_fallback_when_no_budget():
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    p = plan_all_parallel(c, 2)
+    p.h_max = 0
+    res = run(c, k=2, coins=[True], traces=[[1]], plan=p)
+    assert res.stats["par_grants"] == 0 and res.stats["std_rungs"] >= 1
+
+
+def s04_host_budget_cap():
+    """Two simultaneous rotations, H_max=1, loose pool: the second WAITS
+    for the host (mode reassignment deferred), so grants serialize; with a
+    TIGHT pool (g_reserve = k) the second falls back to standard."""
+    c = build(2, "rz(0.30) q[0];\nrz(0.40) q[1];\nh q[0];\nh q[1];\n")
+    p = plan_all_parallel(c, 6)
+    p.h_max = 1
+    res = run(c, k=6, coins=[True, True], traces=[[1]], plan=p)
+    assert res.stats["par_grants"] == 2 and res.stats["fallbacks"] == 0
+    assert res.stats.get("host_waits", 0) >= 1
+    p2 = plan_all_parallel(c, 6)
+    p2.h_max = 1
+    p2.g_reserve = 6                      # tight pool -> immediate fallback
+    res2 = run(c, k=6, coins=[True, True], traces=[[1]], plan=p2)
+    assert res2.stats["par_grants"] == 1 and res2.stats["fallbacks"] >= 1
+
+
+def s05_standard_fail_chain():
+    """Coins fail,success: rung-2 state demanded, data blocked throughout."""
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=2, coins=[False, True], traces=[[1]],
+              plan=plan_none_parallel())
+    inj = [t for t, op in ops_on(res, 0) if op.startswith("Inject")]
+    assert res.stats["std_rungs"] == 2
+    r2 = first_round(res, 0, "Inject Rz(0.600")
+    assert r2 is not None
+    h = first_round(res, 0, "H(")
+    assert h > r2
+
+
+def s06_parallel_fail_chain():
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=6, coins=[False, True], traces=[[1]],
+              plan=plan_all_parallel(c, 6))
+    assert res.stats["par_rungs"] == 2
+    h = first_round(res, 0, "H(")
+    cx = first_round(res, 0, "CX(")
+    assert h == cx + res.r          # data path untouched by the retry
+
+
+def s07_clifford_residual_S_standard():
+    """theta=pi/8 (general), fail x2 -> residual pi/2 -> S on data.
+    (Odd multiples of pi/4 are classified tlike, so a general rotation
+    first reaches a Clifford residual from the pi/8 family.)"""
+    c = build(1, f"rz({math.pi / 8!r}) q[0];\nh q[0];\n")
+    res = run(c, k=2, coins=[False, False], traces=[[1]],
+              plan=plan_none_parallel())
+    s_at = first_round(res, 0, "S(")
+    assert s_at is not None
+    assert res.stats["std_rungs"] == 2
+
+
+def s08_clifford_residual_SDG_parallel():
+    """theta=3pi/8 parallel: fail,fail -> residual 3pi/2 -> SDG on host."""
+    th = 3 * math.pi / 8
+    c = build(1, f"rz({th!r}) q[0];\nh q[0];\n")
+    res = run(c, k=6, coins=[False, False], traces=[[1]],
+              plan=plan_all_parallel(c, 6))
+    assert anc_first(res, "SDG") is not None
+    assert anc_first(res, "MX") is not None
+
+
+def s09_frame_coupling_std_waits_for_parallel():
+    """Standard rotation depends (crit) on a parallel gadget's label:
+    its coin interpretation must wait for the fold-back MX."""
+    # q0 parallel rotation; H moves frame; then rz on q0 standard.
+    c = build(1, "rz(0.30) q[0];\nh q[0];\nrz(0.50) q[0];\nh q[0];\n")
+    p = plan_all_parallel(c, 8)
+    # restrict marks to the FIRST rotation only (node 0)
+    p.marks = {0}
+    # rung-1 of the parallel gadget FAILS with speculation off, so its
+    # rung-2 prep (122 rounds) serializes past the standard inject end —
+    # the standard coin must sit in await_std until the fold-back label.
+    res = run(c, k=8, coins=[False, True, True], traces=[[30], [1], [30]],
+              plan=p, speculation=False)
+    assert res.stats["frame_wait_rounds"] > 0
+    assert res.stats["par_grants"] == 1 and res.stats["std_rungs"] >= 1
+
+
+def s10_tlike_paths():
+    c = build(1, "t q[0];\nh q[0];\nt q[0];\nh q[0];\n")
+    res = run(c, k=2, coins=[True, False], traces=[[1]],
+              plan=plan_none_parallel())
+    ops0 = [op for _, op in ops_on(res, 0)]
+    assert any(op.startswith("S(") for op in ops0)      # bad coin -> S
+    assert any(op.startswith("CX(") for op in ops0)
+
+
+def s11_racing_first_finisher():
+    """Traces: pref gets 14 rounds, racing duplicate 6 -> duplicate wins;
+    the slower original is reclaimed at the winner's completion round."""
+    c = build(1, "rz(0.30) q[0];\n")
+    res = run(c, k=4, coins=[True], traces=[[3], [1], [1], [1]],
+              plan=plan_none_parallel())
+    holds = [(t, q) for q in range(res.n, res.n + res.k)
+             for t, op in ops_on(res, q) if op.startswith("holding Rz(0.300")]
+    assert holds and min(t for t, _ in holds) == 6, holds[:3]
+    # the losing site never runs its prep past the winner's finish
+    for q in range(res.n, res.n + res.k):
+        for t, op in ops_on(res, q):
+            if op.startswith("preparing Rz(0.300") and t >= 6:
+                raise AssertionError((q, t, op))
+
+
+def s12_speculation_discard():
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=6, coins=[True], traces=[[1]],
+              plan=plan_all_parallel(c, 6))
+    assert res.stats["spec_discards"] >= 1              # rung-2 spec unused
+
+
+def s13_spec_consumed_on_fail():
+    c = build(1, "rz(0.30) q[0];\nh q[0];\n")
+    res = run(c, k=6, coins=[False, True], traces=[[1]],
+              plan=plan_all_parallel(c, 6))
+    assert res.stats["par_rungs"] == 2
+
+
+def s14_empty_and_infeasible():
+    res = run(build(2, ""), k=2)
+    assert res.cycles == 0 and res.history == []
+    try:
+        run(build(1, "rz(0.3) q[0];\n"), k=0)
+        raise AssertionError("k=0 must raise")
+    except ValueError:
+        pass
+
+
+def s15_determinism():
+    c = build(3, "rz(0.31) q[0];\ncx q[0],q[1];\nrz(0.7) q[1];\n"
+                 "t q[2];\nh q[2];\n")
+    a = run(c, k=3, seed=7)
+    b = run(c, k=3, seed=7)
+    assert a.cycles == b.cycles
+    assert all(ra == rb for ca, cb in zip(a.history, b.history)
+               for ra, rb in zip(ca, cb))
+
+
+def s16_pure_modes_match_reference_shape():
+    """h_max=0 plan => zero parallel work; all-parallel plan at big k =>
+    zero standard rungs for generals."""
+    c = build(2, "rz(0.30) q[0];\nrz(0.45) q[1];\nh q[0];\nh q[1];\n")
+    r0 = run(c, k=3, seed=3, plan=plan_none_parallel())
+    assert r0.stats["par_rungs"] == 0
+    r1 = run(c, k=10, seed=3, plan=plan_all_parallel(c, 10))
+    assert r1.stats["std_rungs"] == 0
+
+
+SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("s")
+             and callable(v)]
+
+
+def fuzz(n_cases=90):
+    rng = random.Random(2026)
+    angles = [0.31, 0.7, 1.1, -0.45, math.pi / 4, 3 * math.pi / 8]
+    for i in range(n_cases):
+        nq = rng.randint(2, 5)
+        body = []
+        for _ in range(rng.randint(8, 40)):
+            g = rng.random()
+            q1 = rng.randrange(nq)
+            if g < 0.35:
+                body.append(f"rz({rng.choice(angles)!r}) q[{q1}];")
+            elif g < 0.45:
+                body.append(f"t q[{q1}];" if rng.random() < 0.5
+                            else f"tdg q[{q1}];")
+            elif g < 0.75:
+                body.append(rng.choice(["h", "s", "x", "z"]) + f" q[{q1}];")
+            else:
+                q2 = rng.randrange(nq)
+                if q2 != q1:
+                    body.append(f"cx q[{q1}],q[{q2}];")
+        c = build(nq, "\n".join(body) + "\n")
+        k = rng.choice([1, 2, 3, 5, 9])
+        res = run(c, k=k, r=rng.choice([5, 17]), seed=i,
+                  max_cycles=120_000)
+        assert res.cycles >= 0
+
+
+def main():
+    for fn in SCENARIOS:
+        fn()
+        print(f"  {fn.__name__}: ok")
+    fuzz()
+    print(f"  fuzz: 90 randomized runs ok")
+    print(f"\ntotal cases run: {CASES}")
+    need_stats = {"std_rungs", "par_rungs", "fallbacks", "par_grants",
+                  "frame_wait_rounds", "spec_discards", "preps"}
+    missing = need_stats - AGG["stats_hit"]
+    assert not missing, f"branches never exercised: {missing}"
+    need_ops = {"Inject Rz", "CX", "Merge", "MX", "S", "SDG", "preparing Rz",
+                "holding Rz", "H", "Idle"}
+    have = {o.split("(")[0].strip() for o in AGG["ops"]}
+    missing_ops = {o for o in need_ops
+                   if not any(a.startswith(o.split("(")[0]) for a in AGG["ops"])}
+    assert not missing_ops, f"op labels never seen: {missing_ops}"
+    print("branch/ops checklist: complete")
+    print("test_hybrid: ALL PASSED")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,106 @@
+"""Offline DAG analysis for the hybrid injection scheduler.
+
+Phase 1 of the MRCPSP-style two-phase approach: BEFORE any assignment,
+inspect the commutation DAG and decide (a) how many ancillas may serve as
+parallel-correction hosts vs factory patches (the host budget H), and
+(b) which rotations are the best candidates for parallel execution
+(score-ranked marks). The runtime scheduler treats marks as eligibility
+and grants hosts up to the budget, falling back to standard injection —
+schedule-time mode reassignment, so a starved pool degrades to the
+baseline automatically.
+
+Features per general rotation:
+  clifford_tail  gates on the same qubit after it, up to the next
+                 rotation — the data-side work a parallel execution
+                 unblocks immediately (the benefit of paying a host)
+  rem_rounds     weighted remaining critical path (criticality)
+  slack          ALAP - ASAP on the commutation DAG (unit layers)
+  dependents     rotations whose crit set references this gadget's label
+                 (frame coupling: a parallel gadget with many standard
+                 readers delays THEIR interpretation until its fold-back)
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from teleportation.GateModel.rz_layer_balance import balanced_layers   # noqa: E402
+
+
+@dataclass
+class Plan:
+    h_max: int                      # max concurrent hosts (0 => pure baseline)
+    g_reserve: int                  # patches reserved for generation
+    marks: set = field(default_factory=set)     # host-eligible rotations
+    score: dict = field(default_factory=dict)   # node -> priority (higher first)
+    features: dict = field(default_factory=dict)
+    cap_bal: int = 0                # balanced rz-per-layer cap (demand rate)
+
+
+def clifford_tail(dag, j, is_rot):
+    """Ops on j's qubit strictly after j (program order) before the next
+    rotation on that qubit — the immediately-unblocked data work."""
+    q = dag.nodes[j].qubits[0]
+    tail = 0
+    for i in range(j + 1, len(dag.nodes)):
+        if q not in dag.nodes[i].qubits:
+            continue
+        if is_rot[i]:
+            break
+        tail += 1
+    return tail
+
+
+def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
+              h_frac=1.0):
+    """Compute the host budget and score-ranked marks for pool size k."""
+    n = len(dag.nodes)
+    is_rot = [nd.needs_magic for nd in dag.nodes]
+    generals = [j for j, a in comp.annotations.items() if a.kind == "general"]
+
+    layers = balanced_layers(dag)
+    cap_bal = 0
+    for lay in layers:
+        cap_bal = max(cap_bal, sum(1 for j in lay if is_rot[j]))
+
+    # generation reserve: patches needed to sustain the balanced demand rate
+    # (cap_bal rotations/layer x n_bar states each x E_prep cycles of patch
+    # time per state), floor 1 whenever any rotation exists.
+    e_cycles = expected_prep_rounds / r
+    g_reserve = (max(1, math.ceil(cap_bal * n_bar * e_cycles))
+                 if any(is_rot) else 0)
+    g_reserve = min(g_reserve, k)
+    h_max = max(0, int((k - g_reserve) * h_frac))
+
+    # weighted remaining path (rounds; every op ~1 cycle here)
+    rem = [0] * n
+    for j in range(n - 1, -1, -1):
+        rem[j] = r + max((rem[c] for c in dag.children[j]), default=0)
+    horizon = max(dag.level) if n else 0
+    alap = [0] * n
+    for j in range(n - 1, -1, -1):
+        alap[j] = min([horizon] + [alap[c] - 1 for c in dag.children[j]])
+
+    dependents = {j: 0 for j in generals}
+    label_of = {comp.annotations[j].label: j for j in generals}
+    for a in comp.annotations.values():
+        for m in a.crit:
+            if m in label_of:
+                dependents[label_of[m]] += 1
+
+    plan = Plan(h_max=h_max, g_reserve=g_reserve, cap_bal=cap_bal)
+    for j in generals:
+        tail = clifford_tail(dag, j, is_rot)
+        slack = alap[j] - dag.level[j]
+        feat = dict(tail=tail, rem=rem[j], slack=slack,
+                    dependents=dependents[j])
+        plan.features[j] = feat
+        # v1 score: unblocked work first, critical (low slack) second
+        plan.score[j] = tail * 100 - slack
+        plan.marks.add(j)
+    return plan

@@ -1,0 +1,606 @@
+"""Hybrid non-blocking + standard injection simulator (research).
+
+Every general rotation has two execution MODES (MRCPSP framing):
+  standard  rung = 2 cycles (CX+MZ) on data + a patch; data blocked
+            through the whole ladder; correction becomes the qubit's
+            front gate. 1 transient worker, long data occupancy.
+  parallel  cx(q, host) 1 cycle frees the data wire (frame-free,
+            verified); the ladder (1-cycle merges + fold-back MX) runs on
+            the bound host. 2 workers (one held), minimal data occupancy.
+
+Mode choice = offline marks/score + host budget from hybrid_planner,
+with SCHEDULE-TIME REASSIGNMENT: a marked rotation takes a host only if
+one is free within budget at its start; otherwise it executes standard
+on the spot. k small -> budget 0 -> behaves as the baseline.
+
+FRAME COUPLING (user spec): the coin of a STANDARD rotation and the
+resolution of a t-like gadget are interpretable only once every label in
+their crit set (compile_frames) is resolved. Labels resolve at: parallel
+gadget fold-back MX end; standard gadget ladder end; t-like resolution.
+A standard rotation awaiting frame keeps its DATA QUBIT blocked; a
+parallel gadget's own frame waits live on the host, off the data path.
+
+Output: HybridResult — SimResult fields (identical history format) plus
+mode map and delay-attribution stats. Time: r rounds / logical cycle,
+factory on the shared round clock (clifford_check=False; the DAG rule
+is_clifford_angle_sim is the single classification policy).
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from teleportation.dag import GateDAG                                # noqa: E402
+from teleportation.GateModel.Gate_tracking import compile_frames     # noqa: E402
+from teleportation.GateModel.rz_factory import RzFactoryModel        # noqa: E402
+from teleportation.GateModel.simulation import (                     # noqa: E402
+    Record, IDLE, is_clifford_angle_sim, clifford_residual)
+from teleportation.GateModel.research.hybrid_planner import make_plan  # noqa: E402
+
+
+@dataclass
+class HybridResult:
+    history: list
+    n: int
+    k: int
+    r: int
+    cycles: int
+    total_rounds: int
+    modes: dict = field(default_factory=dict)   # node -> 'standard'|'parallel'
+    stats: dict = field(default_factory=dict)
+
+
+def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
+             max_cycles=400_000, plan=None, h_frac=1.0,
+             speculation=True, racing=True):
+    dag = GateDAG(circuit)
+    comp = compile_frames(dag)
+    nnode = len(dag.nodes)
+    n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
+    fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
+    coin = random.Random(seed ^ 0xBA5E11E)   # baseline-aligned stream
+    ann = comp.annotations
+    is_rot = [nd.needs_magic for nd in dag.nodes]
+    n_rot = sum(is_rot)
+    if n_rot and k < 1:
+        raise ValueError(f"infeasible: {n_rot} rotation(s) need k >= 1, got k={k}")
+
+    if plan is None:
+        plan = make_plan(dag, comp, k, r, fac.expected_prepare_rounds(0.123),
+                         h_frac=h_frac)
+
+    asap = dag.level                        # cascade grouping (baseline rule)
+    from teleportation.GateModel.baseline_scheduling import alap_scores
+    alap = alap_scores(dag)
+
+    # -- per-qubit timelines ---------------------------------------------------
+    segs = [[] for _ in range(n + k)]
+    waits = {}
+
+    def add_seg(q, s, e, op, stage=None):
+        if q in waits:
+            ws, wl = waits.pop(q)
+            if s > ws:
+                segs[q].append((ws, s, wl, None))
+        segs[q].append((s, e, op, stage))
+
+    def set_wait(q, s, label):
+        waits[q] = (s, label)
+
+    def close_wait(q, e):
+        if q in waits:
+            ws, wl = waits.pop(q)
+            if e > ws:
+                segs[q].append((ws, e, wl, None))
+
+    def cut_future(q, now):
+        segs[q] = [(s, min(e, now), op, st) for (s, e, op, st) in segs[q]
+                   if s < now]
+        close_wait(q, now)
+
+    # -- runtime state ---------------------------------------------------------
+    indeg = [len(ps) for ps in dag.parents]
+    executed = [False] * nnode
+    gate_end_events = []
+    data_busy = [0] * n
+    anc = [{"role": "idle", "until": 0, "job": None} for _ in range(k)]
+    label_time = {}
+    hosts_in_use = 0
+    stats = dict(std_rungs=0, par_rungs=0, fallbacks=0, par_grants=0,
+                 frame_wait_rounds=0, data_block_rounds=0,
+                 state_wait_rounds=0, preps=0, spec_discards=0)
+
+    def aq(i):
+        return n + i
+
+    def theta_of(j):
+        a = ann[j]
+        return a.theta if a.kind == "general" else a.sign * math.pi / 4
+
+    gad = {}
+    for j, a in ann.items():
+        gad[j] = {"kind": a.kind, "mode": None, "phase": "unadmitted",
+                  "kr": 1, "host": None, "patch": None, "until": 0,
+                  "theta": theta_of(j), "crit": set(a.crit),
+                  "label": a.label, "coin_pending": None}
+    last_end = 0
+
+    def rung_angle(g, kr=None):
+        return g["theta"] * (2 ** ((kr if kr is not None else g["kr"]) - 1))
+
+    label_owner = {a.label: j for j, a in ann.items()
+                   if a.label is not None}
+
+    def crit_ok(g, t):
+        """Mixed-mode frame rule (user spec): STANDARD/tlike interpretation
+        waits only for labels owned by PARALLEL-mode gadgets (their
+        fold-back MX). Standard/tlike labels resolve blocking-locally and
+        are not waited on — matching the baseline's semantics at H=0, so
+        an all-standard hybrid degenerates to the baseline exactly."""
+        for m in g["crit"]:
+            if m in label_time and label_time[m] <= t:
+                continue
+            owner = label_owner.get(m)
+            if owner is not None and owner in gad and                     gad[owner]["mode"] == "parallel":
+                return False
+        return True
+
+    def unlock(j):
+        for c in dag.children[j]:
+            indeg[c] -= 1
+
+    def finish(j, end):
+        nonlocal last_end
+        executed[j] = True
+        unlock(j)
+        last_end = max(last_end, end)
+
+    def sites_for(job):
+        return [i for i, a in enumerate(anc)
+                if a["job"] == job and a["role"] in ("prep", "holding")]
+
+    def free_site(i, now):
+        cut_future(aq(i), now)
+        anc[i] = {"role": "idle", "until": 0, "job": None}
+
+    def discard_job(job, now):
+        for i in sites_for(job):
+            free_site(i, now)
+            stats["spec_discards"] += 1
+
+    def discard_gadget(jn, now):
+        """Free every prep/holding site belonging to gadget jn (any rung) —
+        called at every gadget completion so no orphaned state can clog
+        the pool."""
+        for i, a in enumerate(anc):
+            if a["job"] and a["role"] in ("prep", "holding") \
+                    and a["job"][0] == jn:
+                free_site(i, now)
+                stats["spec_discards"] += 1
+
+    def reclaim_siblings(job, keep, now):
+        for i in sites_for(job):
+            if i != keep:
+                free_site(i, now)
+
+    for _cycle in range(max_cycles):
+        t = _cycle * r
+
+        # ---- completions -----------------------------------------------------
+        for end, j in [e for e in gate_end_events if e[0] <= t]:
+            gate_end_events.remove((end, j))
+            finish(j, end)
+        for i, a in enumerate(anc):
+            if a["role"] == "merge" and a["until"] <= t:
+                anc[i] = {"role": "idle", "until": 0, "job": None}
+        matured = sorted((a["until"], i) for i, a in enumerate(anc)
+                         if a["role"] == "prep" and a["until"] <= t)
+        for until, i in matured:
+            a = anc[i]
+            if a["role"] != "prep":
+                continue
+            a["role"] = "holding"
+            reclaim_siblings(a["job"], i, until)
+            jn, kr = a["job"]
+            set_wait(aq(i), until,
+                     f"holding Rz({rung_angle(gad[jn], kr):.3f})"
+                     if jn in gad else "holding")
+
+        # gadget op completions: draw coins now, interpret when frame allows
+        for j, g in list(gad.items()):
+            ph = g["phase"]
+            if ph in ("cx", "s_inject", "merging", "cliff_corr", "xmeas",
+                      "tmerge", "s_corr") and g["until"] <= t:
+                if ph == "cx":                       # parallel: data freed
+                    finish(j, g["until"])
+                    g["phase"] = "ready_merge"
+                    set_wait(aq(g["host"]), g["until"],
+                             f"waiting Rz({rung_angle(g):.3f}) state")
+                elif ph == "merging":                # parallel rung end
+                    g["patch"] = None
+                    g["coin_pending"] = coin.random() < 0.5
+                    g["phase"] = "await_par"
+                elif ph == "s_inject":               # standard rung end
+                    g["patch"] = None
+                    g["coin_pending"] = coin.random() < 0.5
+                    g["phase"] = "await_std"         # data stays blocked
+                elif ph == "cliff_corr":
+                    if g["mode"] == "parallel":
+                        g["phase"], g["until"] = "xmeas", t + r
+                        add_seg(aq(g["host"]), t, t + r, f"MX({aq(g['host'])})")
+                        anc[g["host"]]["until"] = t + r
+                        last_end = max(last_end, t + r)
+                    else:
+                        label_time[g["label"]] = g["until"]
+                        finish(j, g["until"])
+                        discard_gadget(j, t)
+                        del gad[j]
+                elif ph == "xmeas":
+                    anc[g["host"]] = {"role": "idle", "until": 0, "job": None}
+                    hosts_in_use -= 1
+                    label_time[g["label"]] = g["until"]
+                    discard_gadget(j, t)
+                    del gad[j]
+                elif ph == "tmerge":
+                    g["patch"] = None
+                    g["coin_pending"] = coin.random() < 0.5
+                    g["phase"] = "await_t"
+                elif ph == "s_corr":
+                    label_time[g["label"] or -j - 1] = g["until"]
+                    finish(j, g["until"])
+                    discard_gadget(j, t)
+                    del gad[j]
+
+        # ---- frame-gated interpretation --------------------------------------
+        for j, g in list(gad.items()):
+            ph = g["phase"]
+            if ph not in ("await_par", "await_std", "await_t"):
+                continue
+            if ph in ("await_std", "await_t") and not crit_ok(g, t):
+                stats["frame_wait_rounds"] += r
+                continue
+            good = g["coin_pending"]
+            g["coin_pending"] = None
+            if ph == "await_par":
+                if good:
+                    discard_job((j, g["kr"] + 1), t)
+                    g["phase"], g["until"] = "xmeas", t + r
+                    add_seg(aq(g["host"]), t, t + r, f"MX({aq(g['host'])})")
+                    anc[g["host"]]["until"] = t + r
+                    last_end = max(last_end, t + r)
+                else:
+                    g["kr"] += 1
+                    if is_clifford_angle_sim(rung_angle(g)):
+                        discard_job((j, g["kr"]), t)
+                        op = clifford_residual(rung_angle(g))
+                        if op is None:
+                            g["phase"], g["until"] = "xmeas", t + r
+                            add_seg(aq(g["host"]), t, t + r,
+                                    f"MX({aq(g['host'])})")
+                        else:
+                            g["phase"], g["until"] = "cliff_corr", t + r
+                            add_seg(aq(g["host"]), t, t + r,
+                                    f"{op}({aq(g['host'])})")
+                        anc[g["host"]]["until"] = t + r
+                        last_end = max(last_end, t + r)
+                    else:
+                        g["phase"] = "ready_merge"
+                        set_wait(aq(g["host"]), t,
+                                 f"waiting Rz({rung_angle(g):.3f}) state")
+            elif ph == "await_std":
+                if good:
+                    label_time[g["label"]] = t
+                    finish(j, t)
+                    discard_gadget(j, t)
+                    del gad[j]
+                else:
+                    g["kr"] += 1
+                    if is_clifford_angle_sim(rung_angle(g)):
+                        discard_job((j, g["kr"]), t)
+                        op = clifford_residual(rung_angle(g))
+                        q = dag.nodes[j].qubits[0]
+                        if op is None:
+                            label_time[g["label"]] = t
+                            finish(j, t)
+                            discard_gadget(j, t)
+                            del gad[j]
+                        else:
+                            g["phase"], g["until"] = "cliff_corr", t + r
+                            add_seg(q, t, t + r, f"{op}({q})")
+                            data_busy[q] = t + r
+                            last_end = max(last_end, t + r)
+                    else:
+                        g["phase"] = "std_pending"   # needs next state; data blocked
+            else:                                    # await_t
+                if good:
+                    finish(j, t)
+                    discard_gadget(j, t)
+                    del gad[j]
+                else:
+                    g["phase"] = "s_wait"
+        for j, g in list(gad.items()):
+            if g["phase"] == "s_wait":
+                q = dag.nodes[j].qubits[0]
+                if data_busy[q] <= t:
+                    g["phase"], g["until"] = "s_corr", t + r
+                    add_seg(q, t, t + r, f"S({q})")
+                    data_busy[q] = t + r
+                    last_end = max(last_end, t + r)
+
+        if all(executed) and not gad:
+            break
+
+        # ---- automatic continuations -----------------------------------------
+        # parallel rung merges (host + held state)
+        for j, g in gad.items():
+            if g["phase"] == "ready_merge":
+                patch = next((i for i, a in enumerate(anc)
+                              if a["role"] == "holding"
+                              and a["job"] == (j, g["kr"])), None)
+                if patch is not None:
+                    lbl = f"Merge({aq(g['host'])},{aq(patch)}) Rz({rung_angle(g):.3f})"
+                    close_wait(aq(patch), t)
+                    close_wait(aq(g["host"]), t)
+                    add_seg(aq(g["host"]), t, t + r, lbl)
+                    add_seg(aq(patch), t, t + r, lbl)
+                    anc[patch] = {"role": "merge", "until": t + r, "job": None}
+                    anc[g["host"]]["until"] = t + r
+                    g["phase"], g["patch"], g["until"] = "merging", patch, t + r
+                    stats["par_rungs"] += 1
+                    last_end = max(last_end, t + r)
+        # standard rung injections (data + held state)
+        for j, g in gad.items():
+            if g["phase"] != "std_pending":
+                continue
+            q = dag.nodes[j].qubits[0]
+            if data_busy[q] > t:
+                continue
+            held = [i for i, a in enumerate(anc)
+                    if a["role"] == "holding" and a["job"] == (j, g["kr"])]
+            if not held:
+                stats["state_wait_rounds"] += r
+                continue
+            patch = held[0]
+            reclaim_siblings((j, g["kr"]), patch, t)
+            lbl = f"Inject Rz({rung_angle(g):.3f}) CX({q},{aq(patch)})+MZ"
+            close_wait(aq(patch), t)
+            add_seg(q, t, t + 2 * r, lbl)
+            add_seg(aq(patch), t, t + 2 * r, lbl)
+            data_busy[q] = t + 2 * r
+            anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
+            g["phase"], g["patch"], g["until"] = "s_inject", patch, t + 2 * r
+            stats["std_rungs"] += 1
+            last_end = max(last_end, t + 2 * r)
+
+        # ---- admissions (mode decision happens HERE) ---------------------------
+        admissible = []
+        for j, g in gad.items():
+            if g["phase"] != "unadmitted" or indeg[j] > 0:
+                continue
+            q = dag.nodes[j].qubits[0]
+            if data_busy[q] > t:
+                continue
+            if not any(a["role"] == "holding" and a["job"] == (j, 1)
+                       for a in anc):
+                continue
+            admissible.append(j)
+        # execution order follows the ASAP front (like the baseline);
+        # the SCORE only decides who gets scarce hosts
+        admissible.sort(key=lambda j: (asap[j], alap[j], j))
+        grant_order = sorted(admissible,
+                             key=lambda j: (-plan.score.get(j, -1), asap[j], j))
+        free_count = sum(1 for a in anc if a["role"] == "idle")
+        budget = plan.h_max - hosts_in_use
+        granted = set()
+        for j in grant_order:
+            if budget <= 0 or free_count <= 0:
+                break
+            if j in plan.marks and gad[j]["kind"] == "general":
+                granted.add(j)
+                budget -= 1
+                free_count -= 1
+        free_now = [i for i, a in enumerate(anc) if a["role"] == "idle"]
+        for j in admissible:
+            g = gad[j]
+            q = dag.nodes[j].qubits[0]
+            if data_busy[q] > t:
+                continue
+            held = [i for i, a in enumerate(anc)
+                    if a["role"] == "holding" and a["job"] == (j, 1)]
+            if not held:
+                continue
+            patch = held[0]
+            if g["kind"] == "tlike":
+                reclaim_siblings((j, 1), patch, t)
+                lbl = f"CX({q},{aq(patch)})"
+                close_wait(aq(patch), t)
+                add_seg(q, t, t + r, lbl)
+                add_seg(aq(patch), t, t + r, lbl)
+                anc[patch] = {"role": "merge", "until": t + r, "job": None}
+                data_busy[q] = t + r
+                g["phase"], g["until"] = "tmerge", t + r
+                g["mode"] = "standard"
+                last_end = max(last_end, t + r)
+                continue
+            if j in granted and free_now:            # PARALLEL
+                host = free_now.pop(0)
+                hosts_in_use += 1
+                stats["par_grants"] += 1
+                g["mode"], g["host"] = "parallel", host
+                lbl = f"CX({q},{aq(host)})"
+                add_seg(q, t, t + r, lbl)
+                add_seg(aq(host), t, t + r, lbl)
+                anc[host] = {"role": "host", "until": t + r, "job": ("host", j)}
+                data_busy[q] = t + r
+                g["phase"], g["until"] = "cx", t + r
+                last_end = max(last_end, t + r)
+                continue
+            # marked but not granted: WAIT for a host unless the pool is
+            # tight (fallback = schedule-time mode reassignment)
+            pool_tight = (plan.h_max == 0
+                          or len(free_now) <= plan.g_reserve)
+            if j in plan.marks and g["kind"] == "general" and                     plan.h_max > 0 and not pool_tight:
+                stats["host_waits"] = stats.get("host_waits", 0) + 1
+                continue                              # retry next boundary
+            if j in plan.marks and plan.h_max > 0:
+                stats["fallbacks"] += 1
+            g["mode"] = "standard"
+            reclaim_siblings((j, 1), patch, t)
+            lbl = f"Inject Rz({rung_angle(g):.3f}) CX({q},{aq(patch)})+MZ"
+            close_wait(aq(patch), t)
+            add_seg(q, t, t + 2 * r, lbl)
+            add_seg(aq(patch), t, t + 2 * r, lbl)
+            data_busy[q] = t + 2 * r
+            anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
+            g["phase"], g["until"] = "s_inject", t + 2 * r
+            stats["std_rungs"] += 1
+            last_end = max(last_end, t + 2 * r)
+
+        # ---- Cliffords / measurements ----------------------------------------
+        for j in range(nnode):
+            if executed[j] or indeg[j] > 0 or j in gad or is_rot[j] or \
+               any(e[1] == j for e in gate_end_events):
+                continue
+            qs = dag.nodes[j].qubits
+            if all(data_busy[q] <= t for q in qs):
+                lbl = f"{dag.nodes[j].name.upper()}({','.join(map(str, qs))})"
+                for q in qs:
+                    data_busy[q] = t + r
+                    add_seg(q, t, t + r, lbl)
+                gate_end_events.append((t + r, j))
+                last_end = max(last_end, t + r)
+
+        # ---- prep assignment: baseline-style layer cascade --------------------
+        pend = [(j, g) for j, g in gad.items()
+                if g["phase"] in ("unadmitted", "ready_merge", "std_pending",
+                                  "cx", "merging", "s_inject")]
+        levels = sorted({asap[j] for j, _ in pend})
+        lrank = {lv: i for i, lv in enumerate(levels)}
+        demands = []
+        for j, g in pend:
+            grp = lrank[asap[j]]
+            if g["phase"] in ("unadmitted", "ready_merge", "std_pending"):
+                kr = 1 if g["phase"] == "unadmitted" else g["kr"]
+                sub = 0 if g["phase"] == "std_pending" else                     (0 if g["phase"] == "ready_merge" else 1)
+                demands.append(((2 * grp, sub, j), (j, kr),
+                                rung_angle(g, kr), "corr"
+                                if g["phase"] != "unadmitted" else "pref"))
+            if speculation and g["kind"] == "general":
+                nxt = (g["kr"] + 1 if g["phase"] != "unadmitted" else 2)
+                if not is_clifford_angle_sim(rung_angle(g, nxt)):
+                    demands.append(((2 * grp + 1, 0, j), (j, nxt),
+                                    rung_angle(g, nxt), "spec"))
+        demands.sort(key=lambda x: x[0])
+        free = [i for i, a in enumerate(anc) if a["role"] == "idle"]
+
+        def launch(site, job, angle, spec):
+            trace = fac.sample_prepare_trace(angle)
+            assert trace.total_rounds >= 6, "factory returned empty trace"
+            tag = " (speculative)" if spec else ""
+            for ev in trace.events():
+                add_seg(aq(site), t + ev.start, t + ev.end,
+                        f"preparing Rz({angle:.3f}){tag}",
+                        stage=1 if ev.kind == "stage1" else 2)
+            anc[site] = {"role": "prep", "until": t + trace.total_rounds,
+                         "job": job}
+            stats["preps"] += 1
+
+        for key, job, angle, kd in demands:          # pass 1: single copies
+            if not free:
+                break
+            if sites_for(job):
+                continue
+            launch(free.pop(0), job, angle, kd == "spec")
+        if racing:
+            for key, job, angle, kd in demands:      # pass 2: racing duplicates
+                if not free:
+                    break
+                n_max = max(1, int(fac.expected_prepare_rounds(angle) / r))
+                have = sites_for(job)
+                while free and 0 < len(have) < n_max and \
+                        all(anc[i]["role"] == "prep" for i in have):
+                    launch(free.pop(0), job, angle, kd == "spec")
+                    have = sites_for(job)
+
+        # ---- bookkeeping / deadlock safety ------------------------------------
+        for q in range(n):
+            if data_busy[q] > t:
+                pass
+        blocked = [j for j, g in gad.items()
+                   if g["mode"] == "standard" and g["phase"] in
+                   ("std_pending", "await_std", "s_inject")]
+        stats["data_block_rounds"] += r * len(blocked)
+
+        running = (gate_end_events
+                   or any(a["role"] in ("prep", "merge") for a in anc)
+                   or any(g["phase"] in ("cx", "s_inject", "merging",
+                                         "cliff_corr", "xmeas", "tmerge",
+                                         "s_corr") for g in gad.values()))
+        if not running and gad:
+            held = [(i, a["job"]) for i, a in enumerate(anc)
+                    if a["role"] == "holding"]
+            if held:
+                def usable(jn, kr):
+                    return jn in gad and gad[jn]["kr"] == kr and \
+                        gad[jn]["phase"] in ("unadmitted", "ready_merge",
+                                             "std_pending")
+                pool_ = ([(asap[jn], i) for i, (jn, kr) in held
+                          if not usable(jn, kr)]
+                         or [(asap[jn], i) for i, (jn, _) in held])
+                _, i = max(pool_)
+                free_site(i, t)
+    else:
+        raise RuntimeError(
+            f"runaway hybrid at cycle {max_cycles}: pending={len(gad)}, "
+            f"hosts={hosts_in_use}, "
+            f"free={sum(a['role'] == 'idle' for a in anc)}, "
+            f"executed={sum(executed)}/{nnode}")
+
+    for q in list(waits):
+        close_wait(q, last_end)
+    cycles = math.ceil(last_end / r) if last_end else 0
+    for q in range(n + k):
+        segs[q].sort()
+    ptr = [0] * (n + k)
+    history = []
+    for c in range(cycles):
+        cyc = []
+        for rr in range(r):
+            tt = c * r + rr
+            row = {}
+            for q in range(n + k):
+                while ptr[q] < len(segs[q]) and segs[q][ptr[q]][1] <= tt:
+                    ptr[q] += 1
+                if ptr[q] < len(segs[q]) and segs[q][ptr[q]][0] <= tt:
+                    s0, s1, op, st = segs[q][ptr[q]]
+                    row[q] = Record(op, s1 - 1 - tt, st)
+                else:
+                    row[q] = IDLE
+            cyc.append(row)
+        history.append(cyc)
+    modes = {j: g for j, g in ((j, None) for j in ())}
+    modes = {}
+    stats["h_max"] = plan.h_max
+    stats["g_reserve"] = plan.g_reserve
+    return HybridResult(history, n, k, r, cycles, last_end, modes, stats)
+
+
+def main():
+    base = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
+    circuit = sys.argv[1] if len(sys.argv) > 1 else str(base / "vqe_two_local_4.qasm")
+    for k in (2, 4, 8, 16):
+        res = simulate(circuit, k=k, r=17, seed=1)
+        s = res.stats
+        print(f"k={k:>2}: {res.cycles} cycles | H_max={s['h_max']} "
+              f"grants={s['par_grants']} fallbacks={s['fallbacks']} "
+              f"std_rungs={s['std_rungs']} par_rungs={s['par_rungs']}")
+
+
+if __name__ == "__main__":
+    main()

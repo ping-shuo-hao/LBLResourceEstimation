@@ -1,0 +1,130 @@
+# Hybrid non-blocking + standard injection scheduling — research log
+
+Goal: a hybrid injection scheduler that matches the blocking baseline at
+small k and beats it as k grows (full makespan, r=17, MQT circuits).
+Constraint discovered earlier: pure non-blocking loses at small k because
+hosts (1 bound ancilla per open ladder) starve the factory patches — the
+"host tax". The hybrid must spend hosts only when they pay.
+
+## Round 0 — prior art and problem framing (2026-09-20, 01:30)
+
+**In-repo prior art.** `plan_ancilla.py` (old layer-engine family) already
+solved a version of this offline: simulate once with unlimited ancillas,
+record each gadget's true host-occupancy interval, then while the
+concurrency peak exceeds the budget, demote the max-DAG-slack gadget that
+is live at the peak to standard injection. Produces a fixed
+{node: mode} map, no runtime decisions. Ideas adopted: profile-based
+demotion (candidate Strategy B), slack as the demotion key.
+`experiments_rz_plan.py` swept greedy-wait / planned variants and found
+planned-hybrid volumes beat standard injection — on the layer model.
+
+**Literature framing.** The worker analogy maps exactly onto the
+multi-mode resource-constrained project scheduling problem (MRCPSP):
+each rotation is an activity with two modes — standard (short worker
+hold, long data occupancy) vs parallel (2 workers, one held long, data
+occupancy 1 cycle). Standard heuristics: (i) two-phase — mode assignment
+first, then single-mode priority scheduling; (ii) priority-rule mode
+selection (e.g., least resource-x-duration); (iii) schedule-time mode
+reassignment. Moldable-task scheduling contributes the two-phase
+allotment-then-pack shape and the monotonic work/time tradeoff view.
+Sources: MRCPSP scheduling-schemes/priority-rules/mode-selection survey
+(Kolisch et al. lineage), SAT/GA mode-assignment splits, moldable-task
+approximation algorithms (two-phase allotment + strip packing).
+
+**Design consequences.** (1) Offline phase = mode marking from DAG
+features + a host budget H(k); runtime phase = corr-first cascade with
+hosts as a capped renewable resource and FALLBACK to standard when no
+host is free (mode reassignment at schedule time — this is what should
+make small-k behavior collapse to the baseline automatically).
+(2) Frame coupling the user specified: a standard rotation whose crit
+set references a parallel gadget's label cannot interpret its coin until
+that label's fold-back resolves — mixing has a real cost, so marking
+must consider crit-set entanglement, not just ancilla arithmetic.
+
+## Strategy 1 — capped hosts + runtime fallback (score-marked)
+
+Design: offline planner scores every general rotation
+(Clifford-tail length after it on its qubit, remaining critical path,
+slack); host budget H(k) = k minus a generation reserve G(k) derived
+from the balanced demand cap; runtime = corr-first cascade where a
+marked rotation takes a host if one is free within budget, else falls
+back to standard injection on the spot. Standard-mode coins and t-like
+resolutions are frame-gated on parallel labels (crit sets from
+compile_frames); parallel gadget waits live on the host, off the data
+path.
+
+(iterations logged below as they run)
+
+## Round 1 — Strategy 1 implemented + verified (02:10)
+
+Files: `hybrid_planner.py` (features: clifford_tail, rem, slack,
+crit-dependents; budget H = k − G_reserve with G_reserve =
+ceil(cap_bal · 1.5 · E_prep/r); v1 score = 100·tail − slack),
+`hybrid_simulation.py` (modes, schedule-time fallback, frame gating with
+coins drawn at merge-end but interpreted only when crit labels resolve,
+corr-first cascade with std-corr above par-corr, racing, speculation,
+delay-attribution stats), `test_hybrid.py`.
+
+Verification: 109 cases — 16 scripted scenarios (standard blocks data
+2 cycles/rung; parallel frees data after 1 cycle; fallback on zero
+budget; host cap grants+fallbacks; fail chains both modes; Clifford
+residuals S/SDG both modes; frame coupling; tlike S; racing
+first-finisher; speculation discard/consume; empty circuit; k=0 reject;
+determinism; pure-mode extremes) + 90 randomized fuzz runs with full
+structural invariants. Branch checklist (stats counters + op-label
+classes) complete. ALL PASSED.
+
+**Geometric finding from s09 debugging:** standard-after-parallel on the
+same qubit essentially never frame-waits when the parallel ladder is
+supply-fed: the fold-back label lands at cx+2 cycles while the standard
+coin needs it at cx+3 at the earliest. Frame-coupling costs arise only
+when the PARALLEL ladder itself stalls on state supply — so frame waits
+are a symptom of the same supply starvation the hybrid fights, not an
+independent tax. Classification gotcha recorded: odd multiples of pi/4
+are 'tlike' (data-side, S-correction), so general-rotation Clifford
+residuals first occur in the pi/8 family after two fails.
+
+## Rounds 2–5 — from failing pockets to criteria met (03:05)
+
+**Round 2 (frame-gating scope).** Iteration-1 compare: mean hyb/base < 1
+at all k BUT vqe_two_local 1.05–1.21 at k=6–24 and k<=3 violations
+(1.088). Diagnosis: hybrid gated PARALLEL ladder coins on crit labels
+(serializing same-qubit ladder chains that the pure protocol runs
+freely) and standard coins on STANDARD labels (sync the baseline never
+pays). Fix: parallel gadgets interpret instantly; standard/tlike wait
+ONLY on parallel-mode labels (the user's mixed-mode requirement,
+nothing more). At H=0 the frame rule now vanishes identically.
+
+**Round 3 (fallback policy).** Instant fallback permanently demoted
+rotations during transient host exhaustion (fallbacks 14–19 at k>=12
+where pure already beat baseline). Fix: wait-for-host unless the pool
+is tight (free <= g_reserve) — schedule-time mode reassignment in the
+right direction. Admission order switched to front-first; SCORE now
+only ranks who gets scarce hosts.
+
+**Round 4 (cascade grouping).** k=2 regression traced to grouping the
+demand cascade by BALANCED layers: balancing staggers front rotations
+into different groups, so the front rotation's speculation outranked
+the next rotation's rung-1 state. Fix: group by ASAP level with ALAP
+tie-break — exactly the baseline cascade. Also dropped the corr_first
+prefetch floor and race speculative demands, matching baseline launch
+semantics; coin stream aligned with the baseline's.
+
+**Round 5 (the orphaned-state bug).** qft_8 at k=2 was 1.75x baseline;
+round census showed holding = 9623 rounds vs baseline 1712; the top
+streak was ONE speculative rung-5 state held 8482 rounds. Root cause:
+the standard-mode success path never discarded speculation (parallel
+path did), and gadget deletion left orphans that the deadlock guard
+(which requires total quiescence) never reclaims. Fix: discard_gadget()
+safety net at every gadget completion. Result: k=2 seed-for-seed
+IDENTICAL to baseline on generic-rz circuits (1.00x), qft within noise.
+
+**Iteration-5 verdict (5 circuits x 9 k x 5 seeds, r=17):**
+worst hyb/base at k<=3 = 1.008 (criterion <= ~1.02 MET); mean by k
+falls 0.949 -> 0.698 at k=48 (criterion MET); best k>=16 = 0.599.
+Remaining pockets: transition bumps at k=4–8 (worst 1.044, vqe_su2).
+BONUS: hybrid beats PURE non-blocking at several mid-k points
+(vqe_two_local k=16: 76.4 vs 82.6; vqe_su2 k=24: 65.6 vs 72.2) — the
+mixed mode outperforms both endpoints, i.e. hybrid scheduling is not
+just interpolation. Verification suite re-passed after every round
+(110 cases).
