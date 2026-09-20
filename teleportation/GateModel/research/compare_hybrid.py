@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 BASE = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
 OUT = Path(__file__).resolve().parents[2] / "results"
 CIRCUITS = ["vqe_two_local_8", "qft_8", "hhl_8", "vqe_su2_8",
-            "cdkm_ripple_carry_adder_8"]
+            "cdkm_ripple_carry_adder_8", "vqe_two_local_16", "qft_16",
+            "qaoa_16", "cdkm_ripple_carry_adder_16"]
 KS = [2, 3, 4, 6, 8, 12, 16, 24, 48]
 R = 17
 SEEDS = range(5)

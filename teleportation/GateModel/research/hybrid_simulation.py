@@ -245,6 +245,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 elif ph == "xmeas":
                     anc[g["host"]] = {"role": "idle", "until": 0, "job": None}
                     hosts_in_use -= 1
+                    if "host_spans" in stats and j in stats["host_spans"]:
+                        stats["host_spans"][j][1] = g["until"]
                     label_time[g["label"]] = g["until"]
                     discard_gadget(j, t)
                     del gad[j]
@@ -439,6 +441,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 hosts_in_use += 1
                 stats["par_grants"] += 1
                 g["mode"], g["host"] = "parallel", host
+                stats.setdefault("host_spans", {})[j] = [t, None]
                 lbl = f"CX({q},{aq(host)})"
                 add_seg(q, t, t + r, lbl)
                 add_seg(aq(host), t, t + r, lbl)

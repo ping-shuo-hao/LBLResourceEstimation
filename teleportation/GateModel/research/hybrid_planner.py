@@ -93,7 +93,10 @@ def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
     g_reserve = (max(1, math.ceil(cap_bal * n_bar * e_cycles))
                  if any(is_rot) else 0)
     g_reserve = min(g_reserve, k)
-    h_max = max(0, int((k - g_reserve) * h_frac))
+    surplus = max(0, k - g_reserve)
+    if surplus <= 2:                 # soft ramp: the 2nd concurrent ladder's
+        surplus = max(0, surplus - 1)  # corr demand collides with rung-1
+    h_max = int(surplus * h_frac)      # prefetch on a tiny patch pool
 
     # weighted remaining path (rounds; every op ~1 cycle here)
     rem = [0] * n
@@ -124,3 +127,50 @@ def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
         if tail >= require_tail:
             plan.marks.add(j)
     return plan
+
+
+def make_plan_profile(dag, comp, k, r, expected_prep_rounds, sim_fn,
+                      circuit, seed=0, h_frac=1.0):
+    """Strategy 2 (ported from plan_ancilla.py): one all-parallel profiling
+    run with an effectively unlimited pool records every gadget's true
+    host-occupancy interval; while the concurrency peak exceeds the host
+    budget for THIS k, demote the max-slack gadget live at the peak to
+    standard. Returns a Plan whose marks are the surviving gadgets."""
+    base = make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=None,
+                     h_frac=h_frac)
+    if base.h_max == 0 or not base.marks:
+        base.marks = set()
+        return base
+    generals = sorted(base.marks)
+    big = max(16, 3 * len(generals) + 8)
+    prof_plan = Plan(h_max=big, g_reserve=0,
+                     marks=set(generals),
+                     score={j: base.score[j] for j in generals})
+    res = sim_fn(circuit, k=big, r=r, seed=seed, plan=prof_plan)
+    spans = {j: (a, b) for j, (a, b) in
+             res.stats.get("host_spans", {}).items() if b is not None}
+    slack = {j: base.features[j]["slack"] for j in generals}
+    marks = set(spans)
+    while marks:
+        events = []
+        for j in marks:
+            a, b = spans[j]
+            events.append((a, 1, j))
+            events.append((b, -1, j))
+        events.sort()
+        live, peak_live, cur = set(), set(), 0
+        peak = 0
+        for tt, d, j in events:
+            if d == 1:
+                live.add(j)
+                if len(live) > peak:
+                    peak = len(live)
+                    peak_live = set(live)
+            else:
+                live.discard(j)
+        if peak <= base.h_max:
+            break
+        victim = max(peak_live, key=lambda j: (slack[j], -base.score[j]))
+        marks.discard(victim)
+    base.marks = marks
+    return base

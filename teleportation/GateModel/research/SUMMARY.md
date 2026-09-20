@@ -160,3 +160,33 @@ grants+fallbacks churned. Iterations:
 
 Current criteria status: worst k<=3 = 1.008; k=4 = 0.946; monotone to
 0.698 at k=48. Hybrid beats pure non-blocking at several mid-k points.
+
+## Rounds 13–15 + Strategy 2 closure (04:30)
+
+**Strategy 2 (profile-then-demote, ported from plan_ancilla.py).** Host
+spans recorded in an all-parallel unlimited-pool profiling run; demote
+max-slack gadgets live at the concurrency peak until it fits H(k).
+Head-to-head vs Strategy 1 on 5 circuits x 6 k: statistically
+indistinguishable (e.g. k=8: 0.896 vs 0.902). Variants (demote-by-score
+S2.2, margin+1 S2.3, 3-seed profile S2.4) all WORSE in the transition
+zone (0.95–0.99). CONCLUSION: offline profiling is redundant here —
+the runtime fallback already performs demotion at the moment of truth
+with strictly better information (actual pool state, actual arrival
+order). Strategy 1 absorbed S2; kept as the single policy.
+
+**Gadget-vs-scheduling decomposition (honesty check).** At H=0 the
+hybrid differs from the baseline only by the 1-cycle tlike gadget.
+Generic-rz circuits: ratio 1.000-1.008 (pure scheduling parity, as
+designed). cdkm adders: 0.79-0.80 — their flat all-k win is GADGET
+level, not scheduling. qft: 0.96-0.99 (some pi/4 rotations). All
+scheduling claims should be read off the generic-rz circuits.
+
+**It13 (10-seed noise check):** qaoa_16/vqe_su2_8 k=6-8 blips are noise
+(0.993/1.007); vqe_two_local_16 k=6 is real (1.034 at 10 seeds).
+**It14 (H-override sweep):** on that pocket H=1 is optimal (0.985),
+formula's H=2 worst (1.034) — with k-G=2, the SECOND concurrent
+ladder's correction demand collides with rung-1 prefetch on a 4-patch
+pool. **It15 (soft ramp, ADOPTED):** H = k-G-1 when k-G <= 2, unchanged
+otherwise. Zone worst-case: k=4/6/8 all <= 1.012 (7 generic circuits);
+full 9-circuit means k=2..48: 0.947 0.950 0.943 0.938 0.910 0.876
+0.826 0.775 0.713; k<=3 worst 1.008. Verification battery re-passed.
