@@ -323,3 +323,25 @@ zero effect below the threshold: full 12-circuit sweep means now
 k=2..48: 0.942 0.942 0.940 0.946 0.929 0.917 0.915 0.877 0.822 0.795
 0.759 0.719 0.689 (was 0.844/0.783/0.715 at 16/24/48). Worst k<=3
 unchanged at 1.009; battery re-passed. Final iteration count: 24.
+
+## Round 25 — theory check + a latent bug found by it (07:20)
+
+User's theoretical question: with E[injections] = 2 per rotation, is the
+large-k ceiling ~50%? Answer under THIS model's constants: no — a
+standard rung costs 2 cycles (CX+MZ) vs the parallel data-op's 1, so
+the pure-Rz asymptote is ~1 − 1/4 ≈ 75% before tails. MEASURED on
+supply-unconstrained pure-Rz circuits (k=96): serial 24-rotation chain:
+pure 66.4%, hybrid 69.3% (hybrid's cascade beats pure here); wide
+4qx48: 56.5% / 54.4%. The user's 50% corresponds to 1-cycle-per-
+injection accounting. Observed 31% mean on MQT at k=48 = Clifford
+dilution of the critical path (impr = 3R/(C+4R)).
+
+THE TEST FOUND A LATENT BUG in simulation.py: co-ready commuting
+same-qubit rotations (no DAG edge) both admitted in one boundary
+without a data_busy re-check — overlapping cx's on one wire (serial
+chain ran at 0.72 cy/rot, below the 1-op/cycle floor). Fixed (re-check
+in start/tstart branches). Practical impact on ALL published MQT
+sweeps: ZERO (identical numbers — Clifford-interleaved chains never
+co-ready back-to-back rotations); only pure-Rz synthetics triggered it.
+Final k=48 improvements vs baseline stand: hybrid 31.1% / pure 27.9%
+mean; best cells qft_8 45.3%, qaoa 42.4%; hybrid/pure at k>=16 = 0.976.

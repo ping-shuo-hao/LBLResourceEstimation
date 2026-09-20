@@ -359,9 +359,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         for kd, j in jobs:
             g = gad[j]
             if kd == "tstart":
+                q = dag.nodes[j].qubits[0]
+                if data_busy[q] > t:      # same-qubit sibling admitted this
+                    continue              # boundary already took the wire
                 patch = next(i for i, a in enumerate(anc)
                              if a["role"] == "holding" and a["job"] == (j, 1))
-                q = dag.nodes[j].qubits[0]
                 g["phase"], g["patch"], g["until"] = "tmerge", patch, t + r
                 lbl = f"CX({q},{aq(patch)})"
                 close_wait(aq(patch), t)
@@ -375,9 +377,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             if not free:
                 continue
             if kd == "start":
+                q = dag.nodes[j].qubits[0]
+                if data_busy[q] > t:      # same-qubit sibling admitted this
+                    continue              # boundary already took the wire
                 pending_other -= 1
                 host = free.pop(0)
-                q = dag.nodes[j].qubits[0]
                 g["phase"], g["host"], g["until"] = "cx", host, t + r
                 lbl = f"CX({q},{aq(host)})"
                 add_seg(q, t, t + r, lbl)
