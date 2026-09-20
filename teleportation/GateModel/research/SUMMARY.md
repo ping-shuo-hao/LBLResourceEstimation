@@ -190,3 +190,84 @@ pool. **It15 (soft ramp, ADOPTED):** H = k-G-1 when k-G <= 2, unchanged
 otherwise. Zone worst-case: k=4/6/8 all <= 1.012 (7 generic circuits);
 full 9-circuit means k=2..48: 0.947 0.950 0.943 0.938 0.910 0.876
 0.826 0.775 0.713; k<=3 worst 1.008. Verification battery re-passed.
+
+## Rounds 16–20 — closing the gap to pure at large k (05:15)
+
+- **It16 (Strategy 3: dynamic host budget):** runtime additive
+  increase/decrease of H from starvation/idle signals — a WASH (±0.004).
+  The schedule-time fallback already adapts; closed like Strategy 2.
+- **It17 (grant score ablation):** tail-first vs critical-path-first
+  (rem) vs lexicographic — `rem` marginally better at k=16 (0.837 vs
+  0.843), never worse. ADOPTED: hosts go to the rotations heading the
+  longest remaining chains.
+- **It18 (full confirmation):** monotone 0.947→0.712, battery green.
+- **It19 (reserve relaxation at large surplus):** no effect — wrong
+  lever; instrumentation showed large-k fallbacks come from the
+  TIGHTNESS bound (= g_reserve), not the budget.
+- **It20 (tightness bound):** tight = 1 fixed (fall back only when the
+  pool is literally down to its last free site; otherwise WAIT for a
+  host) — uniformly best or equal at every k (k=6: 0.975 vs 0.985,
+  k=24: 0.774 vs 0.777). ADOPTED.
+
+## FINAL POLICY (Strategy 1 after 20 iterations)
+
+Offline (hybrid_planner.make_plan):
+  g_reserve = ceil(cap_bal · n̄_exact · E_prep/r), n̄ from the per-angle
+    census E[states] = 2(1 − 2^-m), tlike = 1;
+  H = k − g_reserve, soft-ramped (−1 when the surplus is ≤ 2);
+  score = weighted remaining critical path (rem);
+  all general rotations marked (eligibility, not commitment).
+Runtime (hybrid_simulation):
+  baseline demand cascade (ASAP groups, ALAP tie-break, first-correction
+    speculation, racing with first-finisher reclamation);
+  admissions in ASAP order; hosts granted to highest-rem marked
+    rotations while hosts_in_use < H, requiring ≥ 2 free sites unless no
+    hard (correction) demand is pending;
+  marked-but-ungranted rotations WAIT unless ≤ 1 site is free (then
+    fall back to standard on the spot);
+  standard coins and t-like resolutions are frame-gated on
+    PARALLEL-mode labels only; parallel ladders interpret instantly;
+  speculation discarded at gadget completion (discard_gadget safety net).
+
+## Final results (10 seeds, r=17, 9 MQT circuits, full makespan)
+
+mean hybrid/baseline by k:
+  k=2: 0.946  k=3: 0.946  k=4: 0.946  k=6: 0.932  k=8: 0.911
+  k=12: 0.876  k=16: 0.826  k=24: 0.780  k=48: 0.720
+worst circuit at k<=3: 1.005. Success criteria: MET (parity at small k,
+monotone improvement, large-k wins).
+vs PURE non-blocking at k>=16: hybrid ahead on vqe families (0.89–0.95)
+and cdkm (~0.99), behind on qft/hhl (1.02–1.18) — residual gap is
+transition-management cost on rotation-dense circuits; at small k the
+hybrid avoids pure's 1.5–2x collapse entirely.
+
+## Literature (both search rounds)
+
+- MRCPSP: mode-selection + priority-rule two-phase heuristics and
+  schedule-time mode reassignment map 1:1 onto marks/score + fallback
+  [Kolisch-lineage survey; SAT/GA mode-assignment; activity-splitting
+  priority rules].
+- Moldable/malleable task scheduling: two-phase allotment-then-pack
+  [EJOR 2023 approximation algorithms; online moldable DAGs, ICPP'22].
+- Flexible-server queueing: dynamic allocation of flexible/collaborative
+  servers, threshold/index policies optimal in small systems; "optimal
+  sizing and scheduling of flexible servers" (QUESTA 2024) — our
+  fungible host/patch ancillas are exactly flexible servers, and the
+  adopted threshold rules (hard-demand guard, last-site fallback) match
+  the known-good policy class.
+- Quantum: no prior hybrid standard/parallel injection mode-selection
+  scheduling found; nearest cousin is PureMagic's cultivation<->routing
+  ancilla repurposing (2512.06484). Novelty appears intact.
+
+## Limitations / honest notes
+
+1. cdkm's flat ~0.78 win is GADGET-level (1-cycle tlike vs the
+   baseline's uniform 2-cycle injection), not scheduling — read
+   scheduling claims off the generic-rz circuits.
+2. Instant coins per user decision; frame gating applies only to
+   standard-on-parallel labels. Restoring full crit gating would grow
+   frame waits (measured spikes up to ~250 rounds in early rounds).
+3. Makespan = full (incl. ancilla tails), per the user's metric.
+4. Score/threshold constants tuned on these 9 circuits; the two
+   closed strategies (profile-demote, dynamic budget) bound how much
+   further tuning is likely worth (~nothing at this model fidelity).

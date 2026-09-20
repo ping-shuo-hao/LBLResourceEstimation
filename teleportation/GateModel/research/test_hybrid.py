@@ -175,13 +175,14 @@ def s04_host_budget_cap():
     c = build(2, "rz(0.30) q[0];\nrz(0.40) q[1];\nh q[0];\nh q[1];\n")
     p = plan_all_parallel(c, 6)
     p.h_max = 1
-    res = run(c, k=6, coins=[True, True], traces=[[1]], plan=p)
+    res = run(c, k=6, coins=[True, True], traces=[[1]], plan=p,
+              speculation=False, racing=False)   # keep the pool loose
     assert res.stats["par_grants"] == 2 and res.stats["fallbacks"] == 0
     assert res.stats.get("host_waits", 0) >= 1
     p2 = plan_all_parallel(c, 6)
     p2.h_max = 1
-    p2.g_reserve = 6                      # tight pool -> immediate fallback
-    res2 = run(c, k=6, coins=[True, True], traces=[[1]], plan=p2)
+    res2 = run(c, k=6, coins=[True, True], traces=[[1]], plan=p2,
+               tight_free_max=6)          # tight pool -> immediate fallback
     assert res2.stats["par_grants"] == 1 and res2.stats["fallbacks"] >= 1
 
 

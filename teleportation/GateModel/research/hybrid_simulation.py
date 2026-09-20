@@ -59,7 +59,8 @@ class HybridResult:
 def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000, plan=None, h_frac=1.0,
              speculation=True, racing=True,
-             tight_free_max=None, grant_min_free=2):
+             tight_free_max=1, grant_min_free=2,
+             dynamic_budget=False):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -113,6 +114,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     anc = [{"role": "idle", "until": 0, "job": None} for _ in range(k)]
     label_time = {}
     hosts_in_use = 0
+    h_eff = None                              # dynamic budget state
     stats = dict(std_rungs=0, par_rungs=0, fallbacks=0, par_grants=0,
                  frame_wait_rounds=0, data_block_rounds=0,
                  state_wait_rounds=0, preps=0, spec_discards=0)
@@ -382,6 +384,23 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             last_end = max(last_end, t + 2 * r)
 
         # ---- admissions (mode decision happens HERE) ---------------------------
+        if dynamic_budget:
+            if h_eff is None:
+                h_eff = plan.h_max
+            starved = any(                     # corr demand with no site
+                g["phase"] in ("ready_merge", "std_pending")
+                and not sites_for((j, g["kr"]))
+                for j, g in gad.items()) and \
+                not any(a["role"] == "idle" for a in anc)
+            if starved and hosts_in_use > 0:
+                h_eff = max(0, min(h_eff, hosts_in_use) - 1)
+            elif stats.get("host_waits_tick") and \
+                    sum(a["role"] == "idle" for a in anc) >= plan.g_reserve + 2:
+                h_eff = min(plan.h_max, h_eff + 1)
+            stats["host_waits_tick"] = 0
+            plan_h = h_eff
+        else:
+            plan_h = plan.h_max
         gen_pending = any(                       # HARD demands only:
             g["phase"] in ("ready_merge", "std_pending")   # corrections
             and not sites_for((j, g["kr"]))                # without a site
@@ -403,7 +422,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         grant_order = sorted(admissible,
                              key=lambda j: (-plan.score.get(j, -1), asap[j], j))
         free_count = sum(1 for a in anc if a["role"] == "idle")
-        budget = plan.h_max - hosts_in_use
+        budget = plan_h - hosts_in_use
         granted = set()
         for j in grant_order:
             if budget <= 0 or free_count <= 0:
@@ -458,8 +477,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                           or len(free_now) <= tight_bound)
             if j in plan.marks and g["kind"] == "general" and                     plan.h_max > 0 and not pool_tight:
                 stats["host_waits"] = stats.get("host_waits", 0) + 1
+                stats["host_waits_tick"] = stats.get("host_waits_tick", 0) + 1
                 continue                              # retry next boundary
-            if j in plan.marks and plan.h_max > 0:
+            if j in plan.marks and plan_h > 0:
                 stats["fallbacks"] += 1
             g["mode"] = "standard"
             reclaim_siblings((j, 1), patch, t)

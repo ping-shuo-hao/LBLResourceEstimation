@@ -121,9 +121,9 @@ def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=1.5,
         feat = dict(tail=tail, rem=rem[j], slack=slack,
                     dependents=dependents[j])
         plan.features[j] = feat
-        # score: unblocked work first, critical (low slack) second,
-        # frame-coupling readers (dependents) penalized
-        plan.score[j] = tail * 100 - slack - dep_w * dependents[j]
+        # score (it17): critical-path-first — hosts go to the rotations
+        # heading the longest remaining chains (dep_w kept for ablations)
+        plan.score[j] = feat["rem"] - dep_w * dependents[j]
         if tail >= require_tail:
             plan.marks.add(j)
     return plan
