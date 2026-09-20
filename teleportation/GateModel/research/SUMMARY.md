@@ -271,3 +271,43 @@ hybrid avoids pure's 1.5–2x collapse entirely.
 4. Score/threshold constants tuned on these 9 circuits; the two
    closed strategies (profile-demote, dynamic budget) bound how much
    further tuning is likely worth (~nothing at this model fidelity).
+
+## Rounds 21–23 + expanded final validation (06:10)
+
+- **It21 (regime-aware cascade):** switching to pure-style corr-first
+  demand ordering at large H — WORSE everywhere (k=48: 0.733 vs 0.680).
+  The front-layer cascade wins at all k; reverted. Informative negative:
+  the hybrid's demand ordering should NOT converge to the pure
+  protocol's even when its mode mix does.
+- **It22 (tight=0, never fall back):** better at k=24 (0.764 vs 0.774)
+  but worse in the zone (k=6: 0.996 vs 0.975) — tight=1 kept; fallback's
+  value is precisely the transition zone.
+- **It23 (last-site grants at large k):** no effect; the residual
+  hybrid-vs-pure gap on qft/hhl at k=16–24 (1.02–1.18) is not
+  grant-guard related. Left OPEN with hypothesis: pure's balanced-layer
+  prioritization vs our ASAP cascade on rotation-dense chains.
+
+**Expanded validation (12 circuits x 13 k x 10 seeds = 4,680 runs,
+r=17):** worst hyb/base at k<=3 = 1.009; fine-grid means monotone with
+no hidden bumps: 0.942 (k=2) ... 0.930 (6) 0.918 (8) 0.889 (12)
+0.844 (16) 0.783 (24) 0.715 (48).
+**25-seed 95% CIs on headline points:** vqe_two_local_8@k2 =
+1.000±0.068 (parity exact); qft_16@k24 = 0.815±0.019;
+qaoa_16@k48 = 0.601±0.025.
+**r=5 robustness (no retuning):** means 0.996/0.987/0.997/0.998/0.956
+at k=2..16 (baseline-like through the no-payoff regime), 0.742@48,
+0.643@96 — the census reserve auto-scales with E_prep/r.
+
+## Closing
+
+23 iterations across 3 strategies (score-marked capped hosts with
+schedule-time fallback — ADOPTED; profile-then-demote — redundant;
+dynamic budget — redundant). Success criteria met with tight CIs. The
+converged design principle: OFFLINE analysis supplies eligibility,
+budgets and priorities; the RUNTIME pool supplies the mode decision at
+the moment of truth — and every attempt to move that decision offline
+(profiling) or to second-guess it dynamically (adaptive budget) was
+neutral at best. Remaining open items: (1) hybrid-vs-pure residual on
+rotation-dense circuits at k=16–24; (2) tlike gadget asymmetry vs the
+baseline (quantified at 0.79–0.80 on cdkm); (3) frame-gating fidelity
+if instant coins are ever revisited.

@@ -60,7 +60,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000, plan=None, h_frac=1.0,
              speculation=True, racing=True,
              tight_free_max=1, grant_min_free=2,
-             dynamic_budget=False):
+             dynamic_budget=False, cascade="baseline"):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -527,6 +527,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 if not is_clifford_angle_sim(rung_angle(g, nxt)):
                     demands.append(((2 * grp + 1, 0, j), (j, nxt),
                                     rung_angle(g, nxt), "spec"))
+        if cascade == "corrfirst" or (cascade == "auto" and plan_h >= 2 * plan.g_reserve):
+            # large-H regime: pure-protocol style — corrections globally
+            # first (std before par), then rung-1 prefetch, then spec
+            tiermap = {"corr": 0, "pref": 1, "spec": 2}
+            demands = [((tiermap[kd], key[0], key[1], key[2]), job, ang, kd)
+                       for (key, job, ang, kd) in demands]
         demands.sort(key=lambda x: x[0])
         free = [i for i, a in enumerate(anc) if a["role"] == "idle"]
 
