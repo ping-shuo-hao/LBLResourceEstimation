@@ -317,6 +317,84 @@ def s16_pure_modes_match_reference_shape():
     assert r1.stats["std_rungs"] == 0
 
 
+
+
+def s17_classification_is_single_policy():
+    """dag._needs_magic and Gate_tracking.classify must never disagree:
+    a band where one says 'rotation' and the other 'clifford' produces a
+    gate no execution path runs (reviewer run 085 -> runaway)."""
+    import math as _m
+    from teleportation.dag import _needs_magic
+    from teleportation.GateModel.Design.Gate_tracking import classify
+
+    class _N:
+        def __init__(self, t): self.name, self.theta = "rz", t
+    for eps in (0, 5e-10, 5e-9, 5e-8, 5e-7, 1e-3):
+        for base in (0.0, _m.pi / 2, _m.pi, 3 * _m.pi / 2):
+            for th in (base + eps, base - eps):
+                nm = _needs_magic("rz", th)
+                cl = classify(_N(th)) == "clifford"
+                assert nm != cl, (th, nm, cl)
+    # and the offending angle now runs end to end
+    c = build(1, f"rz({_m.pi / 2 + 5e-9!r}) q[0];\nh q[0];\n")
+    res = run(c, k=4, r=5, seed=0)
+    assert res.cycles > 0
+
+
+def s18_tlike_clifford_factor_is_executed():
+    """Rz(3pi/4) = S . Rz(pi/4): the leftover Clifford must appear, and
+    Rz(pi/4) must NOT carry one (reviewer runs 077-080)."""
+    import math as _m
+    c = build(1, f"rz({3 * _m.pi / 4!r}) q[0];\nh q[0];\n")
+    res = run(c, k=4, coins=[True], traces=[[1]], plan=plan_none_parallel())
+    ops = [rec.operation for cyc in res.history for row in cyc
+           for rec in row.values()]
+    assert any(o.startswith("S(") for o in ops), "lost Clifford factor"
+    c2 = build(1, f"rz({_m.pi / 4!r}) q[0];\nh q[0];\n")
+    r2 = run(c2, k=4, coins=[True], traces=[[1]], plan=plan_none_parallel())
+    ops2 = [rec.operation for cyc in r2.history for row in cyc
+            for rec in row.values()]
+    assert not any(o.startswith(("S(", "SDG(")) for o in ops2), ops2[:5]
+
+
+def s19_negative_tlike_repair_uses_sdg():
+    """A failed tdg injection lands on +pi/4, so the repair is SDG, not S
+    (reviewer run 082: using S leaves an untracked Z)."""
+    res = run(build(1, "tdg q[0];\nh q[0];\n"), k=4, coins=[False],
+              traces=[[1]], plan=plan_none_parallel())
+    ops = [rec.operation for cyc in res.history for row in cyc
+           for rec in row.values()]
+    assert any(o.startswith("SDG(") for o in ops), "tdg repaired with S"
+    res2 = run(build(1, "t q[0];\nh q[0];\n"), k=4, coins=[False],
+               traces=[[1]], plan=plan_none_parallel())
+    ops2 = [rec.operation for cyc in res2.history for row in cyc
+            for rec in row.values()]
+    assert any(o.startswith("S(") for o in ops2), "t repaired with SDG"
+
+
+def s20_frame_wait_is_visible_and_modes_returned():
+    """A reserved host waiting on its frame must not read as Idle, and the
+    mode map must survive gadget completion (reviewer findings 4 and 5)."""
+    import math as _m
+    c = build(1, f"rz(0.30) q[0];\nh q[0];\nrz(0.50) q[0];\nh q[0];\n")
+    p = plan_all_parallel(c, 8)
+    res = run(c, k=8, seed=3, plan=p)
+    assert res.modes, "modes dictionary is empty"
+    assert set(res.modes.values()) <= {"standard", "parallel"}
+    assert "parallel" in res.modes.values()
+    # force a frame wait and check it is labelled
+    hit = False
+    for seed in range(12):
+        r2 = run(c, k=8, seed=seed, plan=p, speculation=False)
+        if r2.stats.get("host_frame_wait", 0) > 0:
+            ops = [rec.operation for cyc in r2.history for row in cyc
+                   for rec in row.values()]
+            assert any(o == "waiting frame" for o in ops), "wait shows as Idle"
+            hit = True
+            break
+    assert hit, "no frame wait produced in 12 seeds"
+
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("s")
              and callable(v)]
 

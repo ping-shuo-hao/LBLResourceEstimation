@@ -1,0 +1,363 @@
+[
+ {
+  "kind": "yprep",
+  "name": "hhl_7",
+  "val": 1,
+  "standard": 356.8,
+  "ancilla": 175.4
+ },
+ {
+  "kind": "yprep",
+  "name": "vqe_su2_12",
+  "val": 1,
+  "standard": 138.8,
+  "ancilla": 58
+ },
+ {
+  "kind": "yprep",
+  "name": "hhl_7",
+  "val": 2,
+  "standard": 356.8,
+  "ancilla": 175.4
+ },
+ {
+  "kind": "yprep",
+  "name": "vqe_su2_12",
+  "val": 2,
+  "standard": 139.1,
+  "ancilla": 58
+ },
+ {
+  "kind": "yprep",
+  "name": "qaoa_10",
+  "val": 1,
+  "standard": 253.7,
+  "ancilla": 148
+ },
+ {
+  "kind": "yprep",
+  "name": "qaoa_10",
+  "val": 2,
+  "standard": 252.5,
+  "ancilla": 148
+ },
+ {
+  "kind": "yprep",
+  "name": "qft_10",
+  "val": 1,
+  "standard": 308.2,
+  "ancilla": 185.9
+ },
+ {
+  "kind": "yprep",
+  "name": "qft_10",
+  "val": 2,
+  "standard": 308,
+  "ancilla": 185.9
+ },
+ {
+  "kind": "yprep",
+  "name": "hhl_7",
+  "val": 3,
+  "standard": 356.8,
+  "ancilla": 175.4
+ },
+ {
+  "kind": "yprep",
+  "name": "vqe_su2_12",
+  "val": 3,
+  "standard": 139.1,
+  "ancilla": 58
+ },
+ {
+  "kind": "yprep",
+  "name": "qaoa_10",
+  "val": 3,
+  "standard": 254.8,
+  "ancilla": 148
+ },
+ {
+  "kind": "yprep",
+  "name": "hhl_7",
+  "val": 5,
+  "standard": 357.4,
+  "ancilla": 175.4
+ },
+ {
+  "kind": "yprep",
+  "name": "qft_10",
+  "val": 3,
+  "standard": 308.6,
+  "ancilla": 185.9
+ },
+ {
+  "kind": "yprep",
+  "name": "vqe_su2_12",
+  "val": 5,
+  "standard": 141.7,
+  "ancilla": 58
+ },
+ {
+  "kind": "yprep",
+  "name": "qaoa_10",
+  "val": 5,
+  "standard": 256.8,
+  "ancilla": 148
+ },
+ {
+  "kind": "yprep",
+  "name": "qft_10",
+  "val": 5,
+  "standard": 313.4,
+  "ancilla": 185.9
+ },
+ {
+  "kind": "reaction",
+  "name": "hhl_7",
+  "val": 1,
+  "standard": 356.8,
+  "ancilla": 175.4
+ },
+ {
+  "kind": "reaction",
+  "name": "qaoa_10",
+  "val": 1,
+  "standard": 253.7,
+  "ancilla": 148
+ },
+ {
+  "kind": "reaction",
+  "name": "vqe_su2_12",
+  "val": 1,
+  "standard": 138.8,
+  "ancilla": 58
+ },
+ {
+  "kind": "reaction",
+  "name": "qft_10",
+  "val": 1,
+  "standard": 308.2,
+  "ancilla": 185.9
+ },
+ {
+  "kind": "yprep",
+  "name": "half_adder_15",
+  "val": 2,
+  "standard": 498.7,
+  "ancilla": 239.3
+ },
+ {
+  "kind": "yprep",
+  "name": "half_adder_15",
+  "val": 1,
+  "standard": 500.9,
+  "ancilla": 239.3
+ },
+ {
+  "kind": "reaction",
+  "name": "qft_10",
+  "val": 2,
+  "standard": 389,
+  "ancilla": 190.6
+ },
+ {
+  "kind": "reaction",
+  "name": "hhl_7",
+  "val": 2,
+  "standard": 451.6,
+  "ancilla": 179.1
+ },
+ {
+  "kind": "reaction",
+  "name": "qaoa_10",
+  "val": 2,
+  "standard": 323.2,
+  "ancilla": 151.4
+ },
+ {
+  "kind": "reaction",
+  "name": "vqe_su2_12",
+  "val": 2,
+  "standard": 187.9,
+  "ancilla": 63.8
+ },
+ {
+  "kind": "reaction",
+  "name": "qaoa_10",
+  "val": 4,
+  "standard": 442.9,
+  "ancilla": 158.7
+ },
+ {
+  "kind": "yprep",
+  "name": "half_adder_15",
+  "val": 3,
+  "standard": 503,
+  "ancilla": 239.3
+ },
+ {
+  "kind": "reaction",
+  "name": "hhl_7",
+  "val": 4,
+  "standard": 639.8,
+  "ancilla": 187.5
+ },
+ {
+  "kind": "reaction",
+  "name": "vqe_su2_12",
+  "val": 4,
+  "standard": 279.7,
+  "ancilla": 79.9
+ },
+ {
+  "kind": "reaction",
+  "name": "qft_10",
+  "val": 4,
+  "standard": 564.3,
+  "ancilla": 201.2
+ },
+ {
+  "kind": "yprep",
+  "name": "half_adder_15",
+  "val": 5,
+  "standard": 512.9,
+  "ancilla": 239.3
+ },
+ {
+  "kind": "reaction",
+  "name": "hhl_7",
+  "val": 8,
+  "standard": 1022.3,
+  "ancilla": 206.2
+ },
+ {
+  "kind": "reaction",
+  "name": "qft_10",
+  "val": 8,
+  "standard": 887.5,
+  "ancilla": 224.1
+ },
+ {
+  "kind": "reaction",
+  "name": "qaoa_10",
+  "val": 8,
+  "standard": 682.5,
+  "ancilla": 177.5
+ },
+ {
+  "kind": "scale",
+  "name": "hhl_7",
+  "val": 0,
+  "standard": 356.8,
+  "ancilla": 175.4,
+  "puremagic": 676.4,
+  "n": 7
+ },
+ {
+  "kind": "reaction",
+  "name": "half_adder_15",
+  "val": 1,
+  "standard": 500.9,
+  "ancilla": 239.3
+ },
+ {
+  "kind": "reaction",
+  "name": "vqe_su2_12",
+  "val": 8,
+  "standard": 463.3,
+  "ancilla": 111.4
+ },
+ {
+  "kind": "scale",
+  "name": "vqe_su2_12",
+  "val": 0,
+  "standard": 138.8,
+  "ancilla": 58,
+  "puremagic": 165.9,
+  "n": 12
+ },
+ {
+  "kind": "reaction",
+  "name": "half_adder_15",
+  "val": 2,
+  "standard": 642.6,
+  "ancilla": 240.2
+ },
+ {
+  "kind": "scale",
+  "name": "qft_10",
+  "val": 0,
+  "standard": 308.2,
+  "ancilla": 185.9,
+  "puremagic": 695.1,
+  "n": 10
+ },
+ {
+  "kind": "reaction",
+  "name": "half_adder_15",
+  "val": 4,
+  "standard": 922.4,
+  "ancilla": 242.9
+ },
+ {
+  "kind": "reaction",
+  "name": "half_adder_15",
+  "val": 8,
+  "standard": 1498.2,
+  "ancilla": 262.6
+ },
+ {
+  "kind": "scale",
+  "name": "half_adder_15",
+  "val": 0,
+  "standard": 500.9,
+  "ancilla": 239.3,
+  "puremagic": 1090.6,
+  "n": 15
+ },
+ {
+  "kind": "scale",
+  "name": "qaoa_16",
+  "val": 0,
+  "standard": 313.9,
+  "ancilla": 214.2,
+  "puremagic": 1361.9,
+  "n": 16
+ },
+ {
+  "kind": "scale",
+  "name": "qft_16",
+  "val": 0,
+  "standard": 622.2,
+  "ancilla": 437.7,
+  "puremagic": 1527.5,
+  "n": 16
+ },
+ {
+  "kind": "scale",
+  "name": "qaoa_20",
+  "val": 0,
+  "standard": 448.2,
+  "ancilla": 287.8,
+  "puremagic": 1916.1,
+  "n": 20
+ },
+ {
+  "kind": "scale",
+  "name": "qaoa_24",
+  "val": 0,
+  "standard": 578.4,
+  "ancilla": 371,
+  "puremagic": 2700.7,
+  "n": 24
+ },
+ {
+  "kind": "scale",
+  "name": "qft_24",
+  "val": 0,
+  "standard": 1165.4,
+  "ancilla": 919.9,
+  "puremagic": 3053.3,
+  "n": 24
+ }
+]

@@ -1,0 +1,44 @@
+{
+ "standard": {
+  "ref": 269.1666666666667,
+  "best": 267.0833333333333,
+  "best_cfg": {
+   "priority": "critical",
+   "y_strategy": "factory",
+   "y_pool": 2,
+   "y_fac_frac": 0.4,
+   "anc_policy": "far",
+   "route_pad": 1,
+   "factory_rows": 3,
+   "factory_sides": [
+    "bottom",
+    "top"
+   ]
+  },
+  "beats": true,
+  "feasible": 251,
+  "median": 289.75
+ },
+ "ancilla": {
+  "ref": 141.58333333333334,
+  "best": 141.58333333333334,
+  "best_cfg": {
+   "priority": "critical",
+   "y_strategy": "factory",
+   "y_pool": 4,
+   "y_fac_frac": 0.1,
+   "anc_policy": "demand",
+   "route_pad": 3,
+   "factory_rows": 2,
+   "factory_sides": [
+    "bottom",
+    "top",
+    "left",
+    "right"
+   ]
+  },
+  "beats": false,
+  "feasible": 251,
+  "median": 160.33333333333334
+ }
+}

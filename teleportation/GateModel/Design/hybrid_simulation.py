@@ -102,6 +102,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         segs[q].append((s, e, op, stage))
 
     def set_wait(q, s, label):
+        # flush any different pending wait first, or its record is lost
+        if q in waits:
+            ws, wl = waits[q]
+            if wl != label and s > ws:
+                segs[q].append((ws, s, wl, None))
         waits[q] = (s, label)
 
     def close_wait(q, e):
@@ -123,6 +128,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     anc = [{"role": "idle", "until": 0, "job": None} for _ in range(k)]
     label_time = {}
     hosts_in_use = 0
+    modes = {}                                  # node -> chosen mode (kept)
     h_eff = None                              # dynamic budget state
     stats = dict(std_rungs=0, par_rungs=0, fallbacks=0, par_grants=0,
                  frame_wait_rounds=0, data_block_rounds=0,
@@ -138,10 +144,33 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     gad = {}
     for j, a in ann.items():
         gad[j] = {"kind": a.kind, "mode": None, "phase": "unadmitted",
+                  "cliff_k": getattr(a, "cliff_k", 0),
                   "kr": 1, "host": None, "patch": None, "until": 0,
                   "theta": theta_of(j), "crit": set(a.crit),
                   "label": a.label, "coin_pending": None}
     last_end = 0
+
+
+    def cliff_op(g):
+        """Leftover Clifford factor of a t-like target: theta =
+        cliff_k*(pi/2) + sign*(pi/4). 1 -> S, 3 -> SDG (one data cycle);
+        2 -> Z, a Pauli absorbed by the frame at zero cost; 0 -> nothing."""
+        return {1: "S", 3: "SDG"}.get(g.get("cliff_k", 0))
+
+    def tlike_done(j, g, end):
+        """Finish a t-like gadget, first paying its leftover Clifford."""
+        op = cliff_op(g)
+        q = dag.nodes[j].qubits[0]
+        if op is not None and data_busy[q] <= end:
+            g["phase"], g["until"] = "cliff_tail", end + r
+            add_seg(q, end, end + r, f"{op}({q})")
+            data_busy[q] = end + r
+            return end + r
+        if op is not None:
+            g["phase"] = "cliff_wait"
+            return None
+        finish(j, end)
+        return "done"
 
     def rung_angle(g, kr=None):
         return g["theta"] * (2 ** ((kr if kr is not None else g["kr"]) - 1))
@@ -228,7 +257,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         for j, g in list(gad.items()):
             ph = g["phase"]
             if ph in ("cx", "s_inject", "merging", "cliff_corr", "xmeas",
-                      "tmerge", "s_corr") and g["until"] <= t:
+                      "tmerge", "s_corr", "cliff_tail") and g["until"] <= t:
                 if ph == "cx":                       # parallel: data freed
                     finish(j, g["until"])
                     g["phase"] = "ready_merge"
@@ -238,10 +267,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     g["patch"] = None
                     g["coin_pending"] = coin.random() < 0.5
                     g["phase"] = "await_par"
+                    set_wait(aq(g["host"]), g["until"], "waiting frame")
                 elif ph == "s_inject":               # standard rung end
                     g["patch"] = None
                     g["coin_pending"] = coin.random() < 0.5
                     g["phase"] = "await_std"         # data stays blocked
+                    set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
                 elif ph == "cliff_corr":
                     if g["mode"] == "parallel":
                         g["phase"], g["until"] = "xmeas", t + r
@@ -265,11 +296,16 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     g["patch"] = None
                     g["coin_pending"] = coin.random() < 0.5
                     g["phase"] = "await_t"
-                elif ph == "s_corr":
-                    label_time[g["label"] or -j - 1] = g["until"]
+                    set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
+                elif ph == "cliff_tail":
                     finish(j, g["until"])
                     discard_gadget(j, t)
                     del gad[j]
+                elif ph == "s_corr":
+                    label_time[g["label"] or -j - 1] = g["until"]
+                    if tlike_done(j, g, g["until"]) == "done":
+                        discard_gadget(j, t)
+                        del gad[j]
 
         # ---- frame-gated interpretation --------------------------------------
         for j, g in list(gad.items()):
@@ -344,19 +380,28 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                         g["phase"] = "std_pending"   # needs next state; data blocked
             else:                                    # await_t
                 if good:
-                    finish(j, t)
-                    discard_gadget(j, t)
-                    del gad[j]
+                    if tlike_done(j, g, t) == "done":
+                        discard_gadget(j, t)
+                        del gad[j]
                 else:
                     g["phase"] = "s_wait"
         for j, g in list(gad.items()):
             if g["phase"] == "s_wait":
                 q = dag.nodes[j].qubits[0]
                 if data_busy[q] <= t:
+                    # a failed t-like injection lands on the OPPOSITE sign,
+                    # so the repair is S for a +pi/4 target and SDG for -pi/4
+                    op = "S" if g["theta"] >= 0 else "SDG"
                     g["phase"], g["until"] = "s_corr", t + r
-                    add_seg(q, t, t + r, f"S({q})")
+                    add_seg(q, t, t + r, f"{op}({q})")
                     data_busy[q] = t + r
                     last_end = max(last_end, t + r)
+            elif g["phase"] == "cliff_wait":
+                out = tlike_done(j, g, t)
+                if out == "done":
+                    discard_gadget(j, t); del gad[j]
+                elif out is not None:
+                    last_end = max(last_end, out)
 
         if all(executed) and not gad:
             break
@@ -472,6 +517,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 data_busy[q] = t + r
                 g["phase"], g["until"] = "tmerge", t + r
                 g["mode"] = "standard"
+                modes[j] = "standard"
                 last_end = max(last_end, t + r)
                 continue
             if j in granted and free_now and \
@@ -480,6 +526,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 hosts_in_use += 1
                 stats["par_grants"] += 1
                 g["mode"], g["host"] = "parallel", host
+                modes[j] = "parallel"
                 stats.setdefault("host_spans", {})[j] = [t, None]
                 lbl = f"CX({q},{aq(host)})"
                 add_seg(q, t, t + r, lbl)
@@ -502,6 +549,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             if j in plan.marks and plan_h > 0:
                 stats["fallbacks"] += 1
             g["mode"] = "standard"
+            modes[j] = "standard"
             reclaim_siblings((j, 1), patch, t)
             lbl = f"Inject Rz({rung_angle(g):.3f}) CX({q},{aq(patch)})+MZ"
             close_wait(aq(patch), t)
@@ -602,7 +650,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                    or any(a["role"] in ("prep", "merge") for a in anc)
                    or any(g["phase"] in ("cx", "s_inject", "merging",
                                          "cliff_corr", "xmeas", "tmerge",
-                                         "s_corr") for g in gad.values()))
+                                         "s_corr", "cliff_tail")
+                          for g in gad.values()))
         if not running and gad:
             held = [(i, a["job"]) for i, a in enumerate(anc)
                     if a["role"] == "holding"]
@@ -645,8 +694,6 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     row[q] = IDLE
             cyc.append(row)
         history.append(cyc)
-    modes = {j: g for j, g in ((j, None) for j in ())}
-    modes = {}
     stats["h_max"] = plan.h_max
     stats["g_reserve"] = plan.g_reserve
     return HybridResult(history, n, k, r, cycles, last_end, modes, stats)

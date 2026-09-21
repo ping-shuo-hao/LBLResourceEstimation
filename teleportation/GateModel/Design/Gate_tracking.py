@@ -41,25 +41,41 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.dag import GateDAG, GateNode  # noqa: E402
+from teleportation.dag import (                                   # noqa: E402
+    CLIFFORD_ATOL, GateDAG, GateNode, is_clifford_angle)
 
 BENIGN = {"t": 0, "tdg": 1}
 TWO_PI = 2 * math.pi
 
 
-def classify(node, threshold=10e-9):
-    """'clifford' | 'tlike' | 'general' | None (non-rotation)."""
+def classify(node, threshold=CLIFFORD_ATOL):
+    """'clifford' | 'tlike' | 'general' | None (non-rotation).
+
+    Uses the canonical tolerance from dag so that classify() and
+    dag._needs_magic can never disagree: a band where the DAG says
+    "needs magic" while this says "clifford" produces a gate that no
+    execution path will ever run."""
     if node.name in ("t", "tdg"):
         return "tlike"
     if node.name != "rz":
         return None
-    k = node.theta / (math.pi / 2)
-    if abs(k - round(k)) < threshold:
+    if is_clifford_angle(node.theta, threshold):
         return "clifford"
     k = node.theta / (math.pi / 4)
-    if abs(k - round(k)) < threshold:
+    if abs(k - round(k)) <= threshold:
         return "tlike"
     return "general"
+
+
+def tlike_clifford_k(node):
+    """The Clifford factor a t-like target carries beyond its +-pi/4 part:
+    theta = cliff_k * (pi/2) + sign * (pi/4),  cliff_k in {0,1,2,3}.
+    e.g. Rz(3pi/4) = S . Rz(pi/4) -> cliff_k = 1. Dropping this factor
+    silently executes the wrong rotation."""
+    if node.name in ("t", "tdg") or node.theta is None:
+        return 0
+    s = tlike_sign(node)
+    return int(round((node.theta - s * math.pi / 4) / (math.pi / 2))) % 4
 
 
 def tlike_sign(node):
@@ -81,6 +97,8 @@ class Annotation:
     theta: float | None = None      # general only (target angle)
     label: int | None = None        # general only: this gadget's M_i
     crit: frozenset = frozenset()   # labels whose parity flips the benign rule
+    cliff_k: int = 0                # tlike only: leftover Clifford factor,
+                                    # theta = cliff_k*(pi/2) + sign*(pi/4)
     sign: int = 0                   # tlike only: +1 (T) / -1 (Tdg) target
     benign: int | None = None       # tlike only, crit-parity 0 case
 
@@ -153,8 +171,9 @@ def compile_frames(dag_or_src):
             q = nd.qubits[0]
             crit = frozenset(m for m, (z, x) in masks.items() if x[q])
             sign = tlike_sign(nd)
+            cliff_k = tlike_clifford_k(nd)
             out.annotations[j] = Annotation(
-                j, "tlike", q, crit=crit, sign=sign,
+                j, "tlike", q, crit=crit, sign=sign, cliff_k=cliff_k,
                 benign=0 if sign > 0 else 1)
             for m in crit:
                 out.dependents.setdefault(m, []).append(j)

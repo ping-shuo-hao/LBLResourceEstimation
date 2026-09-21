@@ -1,0 +1,20 @@
+{
+ "n_star": 6,
+ "baseline_t": {
+  "n_samples": 800,
+  "makespan_mean": 134.99,
+  "makespan_std": 2.901275581533061,
+  "makespan_min": 126,
+  "makespan_max": 143,
+  "stv_mean": 1349.9,
+  "stv_std": 29.012755815330607,
+  "n_data": 10
+ },
+ "greedy_anc1": {
+  "n_samples": 800,
+  "makespan_mean": 114.38875,
+  "makespan_std": 1.91052962225138,
+  "stv_mean": 1258.27625,
+  "stv_std": 21.01582584476518
+ }
+}

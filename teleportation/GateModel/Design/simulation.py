@@ -50,19 +50,19 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.dag import GateDAG                                # noqa: E402
+from teleportation.dag import (                                      # noqa: E402
+    CLIFFORD_ATOL, GateDAG, is_clifford_angle)
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.rz_layer_balance import balanced_layers  # noqa: E402
 
 
-def is_clifford_angle_sim(theta: float, atol: float = 1e-9) -> bool:
-    """Simulation-layer angle classification: symmetric distance to the
-    nearest multiple of pi/2, matching dag._needs_magic. The SINGLE policy
-    for gadget/rung/correction decisions; the factory is constructed with
-    clifford_check=False and never classifies angles itself."""
-    kk = theta / (math.pi / 2)
-    return abs(kk - round(kk)) <= atol
+def is_clifford_angle_sim(theta: float, atol: float = CLIFFORD_ATOL) -> bool:
+    """Thin alias for the canonical classifier in teleportation.dag, kept
+    for the existing call sites. ONE policy across dag, Gate_tracking and
+    the schedulers; the factory is built with clifford_check=False and
+    never classifies angles itself."""
+    return is_clifford_angle(theta, atol)
 
 
 def clifford_residual(theta: float):
@@ -142,6 +142,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         segs[q].append((start, end, op, stage))
 
     def set_wait(q, start, label):
+        # flush any different pending wait first, or its record is lost
+        if q in waits:
+            ws, wl = waits[q]
+            if wl != label and start > ws:
+                segs[q].append((ws, start, wl, None))
         waits[q] = (start, label)
 
     def close_wait(q, end):
@@ -164,6 +169,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     gad = {}
     for j, a in ann.items():
         gad[j] = {"kind": a.kind, "phase": "unadmitted", "kr": 1,
+                  "cliff_k": getattr(a, "cliff_k", 0),
                   "host": None, "patch": None, "until": 0,
                   "theta": gadget_theta(j)}
     in_flight = set()                        # (node, rung) prep running/held
@@ -188,6 +194,28 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         for i in sites_for(job):
             if i != keep:
                 free_site(i, now)
+
+
+    def cliff_op(g):
+        """Leftover Clifford of a t-like target (theta = cliff_k*pi/2 +
+        sign*pi/4): 1 -> S, 3 -> SDG (one data cycle); 2 -> Z, absorbed by
+        the Pauli frame; 0 -> nothing."""
+        return {1: "S", 3: "SDG"}.get(g.get("cliff_k", 0))
+
+    def tlike_done(j, g, end):
+        """Finish a t-like gadget, first paying its leftover Clifford."""
+        op = cliff_op(g)
+        q = dag.nodes[j].qubits[0]
+        if op is not None and data_busy[q] <= end:
+            g["phase"], g["until"] = "cliff_tail", end + r
+            add_seg(q, end, end + r, f"{op}({q})")
+            data_busy[q] = end + r
+            return end + r
+        if op is not None:
+            g["phase"] = "cliff_wait"
+            return None
+        finish(j, end)
+        return "done"
 
     def rung_angle(g):
         return g["theta"] * (2 ** (g["kr"] - 1))
@@ -230,7 +258,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                      if jn in gad else "holding")
         for j, g in list(gad.items()):
             if g["phase"] in ("cx", "merging", "cliff_corr", "xmeas", "tmerge",
-                             "s_corr") and g["until"] <= t:
+                             "s_corr", "cliff_tail") and g["until"] <= t:
                 ph = g["phase"]
                 if ph == "cx":
                     finish(j, g["until"])            # frame-free unlock
@@ -279,23 +307,36 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     anc[g["patch"]] = {"role": "idle", "until": 0, "job": None}
                     g["patch"] = None
                     if coin.random() < 0.5:                          # benign
-                        finish(j, g["until"])
-                        g["phase"] = "done"
-                        del gad[j]
+                        if tlike_done(j, g, g["until"]) == "done":
+                            g["phase"] = "done"
+                            del gad[j]
                     else:
                         g["phase"] = "s_wait"
-                elif ph == "s_corr":
+                elif ph == "cliff_tail":
                     finish(j, g["until"])
                     g["phase"] = "done"
                     del gad[j]
+                elif ph == "s_corr":
+                    if tlike_done(j, g, g["until"]) == "done":
+                        g["phase"] = "done"
+                        del gad[j]
         for j, g in list(gad.items()):
             if g["phase"] == "s_wait":
                 q = dag.nodes[j].qubits[0]
                 if data_busy[q] <= t:
+                    # failed t-like injection lands on the opposite sign:
+                    # S repairs a +pi/4 target, SDG a -pi/4 one
+                    op = "S" if g["theta"] >= 0 else "SDG"
                     g["phase"], g["until"] = "s_corr", t + r
-                    add_seg(q, t, t + r, f"S({q})")
+                    add_seg(q, t, t + r, f"{op}({q})")
                     data_busy[q] = t + r
                     last_end = max(last_end, t + r)
+            elif g["phase"] == "cliff_wait":
+                out = tlike_done(j, g, t)
+                if out == "done":
+                    del gad[j]
+                elif out is not None:
+                    last_end = max(last_end, out)
 
         if all(executed) and not gad:
             break
@@ -457,7 +498,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         running = (gate_end_events
                    or any(a["role"] in ("prep", "merge") for a in anc)
                    or any(g["phase"] in ("cx", "merging", "cliff_corr",
-                                         "xmeas", "tmerge", "s_corr")
+                                         "xmeas", "tmerge", "s_corr",
+                                         "cliff_tail")
                           for g in gad.values()))
         if not running and gad:
             held = [(i, a["job"][0]) for i, a in enumerate(anc)

@@ -1,0 +1,92 @@
+[
+ {
+  "name": "qaoa_24",
+  "n": 24,
+  "lb": 176,
+  "base_depth": 322.95,
+  "base_stv": 7750.799999999999,
+  "best": {
+   "stv": 5485.25,
+   "depth": 148.25,
+   "A": 13,
+   "cap": 4,
+   "slack": 5,
+   "space": 37
+  }
+ },
+ {
+  "name": "qft_24",
+  "n": 24,
+  "lb": 220,
+  "base_depth": 447,
+  "base_stv": 10728,
+  "best": {
+   "stv": 7211.0,
+   "depth": 180.275,
+   "A": 16,
+   "cap": null,
+   "slack": null,
+   "space": 40
+  }
+ },
+ {
+  "name": "hhl_24",
+  "n": 24,
+  "lb": 811,
+  "base_depth": 1336.725,
+  "base_stv": 32081.399999999998,
+  "best": {
+   "stv": 22725.325,
+   "depth": 733.075,
+   "A": 7,
+   "cap": null,
+   "slack": null,
+   "space": 31
+  }
+ },
+ {
+  "name": "vqe_su2_24",
+  "n": 24,
+  "lb": 72,
+  "base_depth": 116.375,
+  "base_stv": 2793.0,
+  "best": {
+   "stv": 2674.0,
+   "depth": 95.5,
+   "A": 4,
+   "cap": null,
+   "slack": 5,
+   "space": 28
+  }
+ },
+ {
+  "name": "draper_qft_adder_24",
+  "n": 24,
+  "lb": 206,
+  "base_depth": 411.225,
+  "base_stv": 9869.400000000001,
+  "best": {
+   "stv": 6010.65,
+   "depth": 162.45,
+   "A": 13,
+   "cap": null,
+   "slack": 10,
+   "space": 37
+  }
+ },
+ {
+  "name": "half_adder_23",
+  "n": 23,
+  "lb": 442,
+  "base_depth": 699.55,
+  "base_stv": 16089.65,
+  "best": {
+   "stv": 10026.800000000001,
+   "depth": 358.1,
+   "A": 5,
+   "cap": null,
+   "slack": 5,
+   "space": 28
+  }
+ }
+]
