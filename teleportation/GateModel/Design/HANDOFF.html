@@ -299,12 +299,12 @@ footer {
   <h1>Hybrid Rz Injection</h1>
   <p class="standfirst">Per-rotation choice between standard injection and parallel (non-blocking)
   correction, so one scheduler matches the blocking baseline when ancillas are scarce and beats it
-  by 30% when they are not.</p>
+  by 20% when they are not.</p>
   <div class="facts">
     <span>gadget verified <b>exact state-vector</b></span>
-    <span>scheduler <b>110/110 cases</b></span>
-    <span>mean gain at k=48 <b>30.3%</b></span>
-    <span>parity at k&le;3 <b>1.009&times;</b></span>
+    <span>scheduler <b>444 cases</b></span>
+    <span>mean gain at k=48 <b>20.4%</b></span>
+    <span>parity at k&le;3 <b>0.999 / 1.003</b></span>
   </div>
 </header>
 
@@ -580,8 +580,17 @@ E_prep/r  logical cycles of patch time per state (≈2 at d=17, r=17)</pre>
   <h4>2 · Host budget H</h4>
   <pre>H = k − G</pre>
   <p>Everything above the reserve may be bound as a host. When <code>k ≤ G</code> this gives
-  <strong>H = 0</strong> and the scheduler is <em class="term">exactly</em> the blocking baseline —
-  verified seed-for-seed identical, not merely similar. That is the mechanism behind small-k parity.</p>
+  <strong>H = 0</strong>: no host is ever granted, every gadget takes the standard mode, and the
+  scheduler degenerates to blocking injection. That is the mechanism behind small-k parity.</p>
+  <p>Be precise about how far that goes. H = 0 makes the hybrid <em>behave</em> like the baseline,
+  but it does not make it <em>be</em> the baseline: the two keep their own admission ordering, so
+  when several rotations are ready they can pick different ones first and drift apart legitimately.
+  Exact agreement is therefore asserted only on strictly sequential circuits, where the schedule has
+  no freedom and any difference in cycles must come from the gadget semantics. (This page previously
+  claimed the two were "verified seed-for-seed identical". That was true when both arms shared one
+  RNG stream, and stopped being true once each began sampling explicit measurement bits — they now
+  draw a different number of bits in a different order, so equal seeds no longer produce equal
+  trajectories.)</p>
 
   <h4>3 · Priority score</h4>
   <pre>score[j] = rem[j]      longest remaining path from j to a sink,
@@ -679,12 +688,24 @@ Plan(h_max, g_reserve, marks, score, cap_bal)</pre>
          grant_min_free=2,          # last-site guard
          cascade="balanced-large",  # regime-switched grouping
          h_frac=1.0, dynamic_budget=False,
-         race_ceil=False, spec_depth=1) → HybridResult
+         race_ceil=False, spec_depth=1,
+         frame_cap=4, clifford_atol=1e-9) → HybridResult
 
   circuit   path to .qasm, QASM text, or a GateNode list
-  seed      drives BOTH factory draws and RUS coins (fully reproducible)
+  seed      drives BOTH factory draws and measurement bits (reproducible)
 
 HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
+
+  <h4>The measurement model</h4>
+  <p>Each rung samples a real unbiased bit and the branch is <em class="term">derived</em>, not
+  drawn: a rung succeeds iff <code>s_k ⊕ parity(f_i) == 0</code>, and a t-like outcome is benign iff
+  <code>raw ⊕ parity(f_i) == 0</code> — for both signs, since <code>s = 0</code> applies
+  <code>Rz(+θ)</code> whatever θ is, and the sign selects only <em>which</em> Clifford the bad branch
+  owes. <code>f_i</code> is the criterion set from the compile pass, and the fold-back readout
+  <code>M_i</code> is sampled too. The frame stall follows from this rather than being imposed: if
+  any label in <code>f_i</code> has no value yet, the gadget genuinely cannot tell success from
+  failure, so it waits. Every bit is recorded in <code>stats["bits"]</code>, so a trace can be
+  replayed against an exact state-vector simulation.</p>
 
   <h4>The history structure</h4>
   <p><code>history[cycle][round][qubit] → Record(operation, duration, stage)</code>. Qubits
@@ -717,29 +738,44 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
     </tr></thead>
     <tbody><tr>
       <td>hybrid ÷ baseline</td>
-      <td class="num">0.942</td><td class="num">0.942</td><td class="num">0.940</td><td class="num">0.932</td>
-      <td class="num">0.921</td><td class="num">0.878</td><td class="num">0.821</td><td class="num">0.760</td>
-      <td class="num">0.723</td><td class="num">0.697</td>
+      <td class="num">0.999</td><td class="num">1.003</td><td class="num">0.989</td><td class="num">1.002</td>
+      <td class="num">0.992</td><td class="num">0.931</td><td class="num">0.915</td><td class="num">0.820</td>
+      <td class="num">0.799</td><td class="num">0.796</td>
     </tr></tbody>
   </table></div>
 
   <ul>
-    <li><strong>Parity at small k</strong> — worst circuit at k ≤ 3 is <strong>1.009×</strong>; on
-    generic-rz circuits the hybrid is seed-for-seed identical to the baseline (95% CI 1.000 ± 0.068).</li>
-    <li><strong>Monotone gains</strong> — 30.3% mean improvement at k = 48 (best circuits: qft_8
-    45.3%, qaoa_16 42.4%; worst: vqe_two_local_16 14.6%).</li>
+    <li><strong>Parity at small k</strong> — mean <strong>0.999</strong> at k = 2 and
+    <strong>1.003</strong> at k = 3. The worst single circuit reads 1.115 at 10 seeds, but that is
+    sampling noise: the same case over 40 seeds is 1.029 ± 0.045, an interval containing 1.0.
+    Parity also holds structurally — with the host budget H = 0 no host is ever granted, and on
+    strictly sequential circuits the two arms agree cycle-for-cycle under identical bit patterns.</li>
+    <li><strong>Monotone gains</strong> — 20.4% mean improvement at k = 48 (best circuits:
+    qaoa_16 41.6%, hhl_8 34.5%, qft_8 31.8%).</li>
+    <li><strong>The adders are the control</strong> — <code>modular_adder_16</code> and both
+    <code>cdkm_ripple_carry_adder</code> circuits sit at 0.996–1.000 at every k. They are ~100%
+    t-like, and hosts are granted only to <em>general</em> rotations, so there is nothing to
+    parallelize and the hybrid must reduce exactly to the baseline. It does — which is the
+    strongest single check that the gains elsewhere are scheduling and not accounting.</li>
     <li><strong>Beats both endpoints</strong> — mean hybrid ÷ pure-parallel at k ≥ 16 is 0.980, so the
-    mixed policy is not mere interpolation.</li>
+    mixed policy is not mere interpolation. Note the pure arm has not yet been ported to explicit
+    measurement bits, so its numbers are optimistic and this comparison is conservative.</li>
     <li><strong>Code-distance independent</strong> — at k = 100 with r = d, the improvement is flat
-    across d ∈ {3, 5, 7, 9, 11, 17}: 33/34/34/35/34/36%. The advantage is structural (2 data cycles vs
-    1 per rung), and both scale with r = d, so d cancels. Absolute time still scales with d.</li>
+    across d ∈ {3, 5, 7, 9, 11, 17}. The advantage is structural (2 data cycles vs 1 per rung), and
+    both scale with r = d, so d cancels. Absolute time still scales with d. (Measured before the
+    t-like correction; the flatness is unaffected but the levels shift down.)</li>
   </ul>
 
   <div class="callout warn">
     <h4>Honest limits</h4>
-    <p><strong>Read scheduling claims off the generic-rz circuits.</strong> The adder family's flat
-    20–23% win is gadget-level (a 1-cycle t-like gadget versus the baseline's uniform 2-cycle injection),
-    not scheduling.</p>
+    <p><strong>An earlier version of this page reported 30.3% here, and the adder family as a flat
+    20–23% win described as "gadget-level, not scheduling".</strong> That description was a symptom
+    being documented instead of diagnosed. The cause was a billing bug: a standard-mode t-like
+    injection was charged one logical cycle — the CX alone, with the resource measurement never
+    paid for — against the two cycles the baseline and the hybrid's own general path both charge
+    for the identical primitive. t-like gates are ~33% of all magic-consuming gates in this
+    benchmark set and 100% of them in the adders. With the billing fixed, the adders fall to
+    1.000 and the headline to 20.4%.</p>
     <p><strong>A correction-latency floor remains.</strong> Waits per correction plateau near 3.6
     rounds at k ≥ 24 rather than vanishing, because depth-1 speculation gives a lead of exactly one
     rung duration (17–34 rounds) against E_prep = 33.7 — so 37–68% of speculative states are late by
@@ -766,7 +802,9 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
   <div class="files">
     <div class="file"><span class="path">GateModel/Design/hybrid_planner.py</span><span class="what">Offline phase: G, H, and the <code>rem</code> score. ~90 lines.</span></div>
     <div class="file"><span class="path">GateModel/Design/hybrid_simulation.py</span><span class="what">The hybrid protocol: mode selection, schedule-time fallback, demand cascade, frame gating.</span></div>
-    <div class="file"><span class="path">GateModel/Design/test_hybrid.py</span><span class="what">Verification gate — 16 scripted branch scenarios (controlled coins and factory traces) + 90 fuzz runs = 110 cases. Run after <em>any</em> protocol edit.</span></div>
+    <div class="file"><span class="path">GateModel/Design/test_hybrid.py</span><span class="what">Verification gate — 21 scripted branch scenarios (scripted measurement bits and factory traces) + 90 fuzz runs = 444 cases. Run after <em>any</em> protocol edit.</span></div>
+    <div class="file"><span class="path">GateModel/Design/frame_state.py</span><span class="what">The measurement model: samples explicit bits, evaluates the criterion, decides success/benign, tracks resolved labels.</span></div>
+    <div class="file"><span class="path">GateModel/Design/angles.py</span><span class="what">The single angle-classification policy — one tolerance knob for the whole pipeline.</span></div>
     <div class="file"><span class="path">GateModel/Design/SUMMARY.md</span><span class="what">The 28-round research log: every strategy tried, what it measured, why it was kept or dropped.</span></div>
   </div>
 
@@ -782,7 +820,7 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
 
   <h4>Experiments</h4>
   <div class="files">
-    <div class="file"><span class="path">GateModel/Experiments/compare_hybrid.py</span><span class="what">The headline sweep: hybrid vs baseline vs pure across circuits, k, seeds. Regression check — must print 1.009 and 0.689.</span></div>
+    <div class="file"><span class="path">GateModel/Experiments/compare_hybrid.py</span><span class="what">The headline sweep: hybrid vs baseline vs pure across circuits, k, seeds. Regression check — the k = 48 mean should be ≈ 0.796. Do <em>not</em> gate on the printed <code>worst at k&lt;=3</code>: at 10 seeds it swings 0.97–1.12 as noise. Parity is checked by test_hybrid s21.</span></div>
     <div class="file"><span class="path">GateModel/Experiments/sweep_distance.py</span><span class="what">Code-distance sweep at k = 100 with r = d.</span></div>
     <div class="file"><span class="path">GateModel/Experiments/plot_hybrid.py</span><span class="what">Three-panel result figure → <code>results/hybrid_result.png</code>.</span></div>
     <div class="file"><span class="path">GateModel/Experiments/plot_baseline_vs_nb.py</span><span class="what">Baseline vs pure crossover figure (the host-tax evidence).</span></div>
@@ -814,14 +852,28 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
   <ol class="body">
     <li><strong>Verify the implementation matches the idea.</strong>
     <code>python teleportation/GateModel/Design/test_hybrid.py</code> → must print
-    <code>total cases run: 110</code> and <code>ALL PASSED</code>. Add a scripted scenario for any new
+    <code>total cases run: 444</code> and <code>ALL PASSED</code>. Add a scripted scenario for any new
     branch; the suite asserts at the end that every stats counter and operation label class was
     exercised, so an untested branch fails the run.</li>
     <li><strong>Then compare against the baseline.</strong>
-    <code>python teleportation/GateModel/Experiments/compare_hybrid.py</code> → must reproduce
-    <code>worst hybrid/baseline at k&lt;=3: 1.009</code> and a k = 48 mean of <code>0.697</code> before
-    you trust any new number it prints.</li>
+    <code>python teleportation/GateModel/Experiments/compare_hybrid.py</code> → the k = 48 mean
+    should come back at ≈ <code>0.796</code> before you trust any new number it prints. Ignore the
+    <code>worst at k&lt;=3</code> line: 10 seeds is far too few for a per-circuit extreme, and it
+    reads 1.115 on a case that settles to 1.029 ± 0.045 at 40 seeds.</li>
   </ol>
+
+  <div class="callout warn">
+    <h4>The check that actually catches model bugs</h4>
+    <p>Both arms must be billed identically for the <em>same</em> physical primitive, and an
+    asymmetry there is nearly invisible in aggregate timings — it does not look like a bug, it
+    looks like a result. The t-like injection was charged 1 cycle in the hybrid and 2 in the
+    baseline across 28 rounds of iteration and three reviewer audits, inflating the headline by
+    about 8 points the whole time.</p>
+    <p>What finally exposed it was removing randomness and scheduling freedom at the same time:
+    feed <em>both</em> arms an identical deterministic bit pattern, on a circuit where only one
+    rotation is ever eligible, and a single cycle of difference has nowhere to hide. That is
+    scenario s21. Run it after any change to either protocol.</p>
+  </div>
 
   <h3>Open threads, most promising first</h3>
   <ul>
@@ -840,9 +892,16 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
     playing the host role. Note the known failure mode there: a naive "ancilla for every rotation"
     policy <em class="term">deadlocks</em> at reaction ≥ 8, and compile-time admission control
     (frame_cap ≤ 4) was the fix.</li>
-    <li><strong>Reaction time.</strong> Both simulators currently resolve coins instantly. Restoring
-    frame gating with a <code>t_react</code> parameter is where the parallel arm's advantage should
-    grow fastest — the PBC study already measured ×1.5–5.6 at long reaction times.</li>
+    <li><strong>Reaction time.</strong> Both simulators resolve measurement outcomes instantly.
+    Restoring frame gating with a <code>t_react</code> parameter is where the parallel arm's
+    advantage should grow fastest — the PBC study already measured ×1.5–5.6 at long reaction
+    times.</li>
+    <li><strong>Port the pure arm to explicit bits.</strong> The hybrid and baseline now sample real
+    measurement bits and derive each branch from the frame criterion; <code>simulation.py</code>
+    still draws an abstract coin with no criterion and no frame stalls. Its numbers are therefore
+    optimistic, which biases hybrid-vs-pure <em>against</em> the hybrid — safe for the claims made
+    here, but the asymmetry should be closed before that comparison is published. It needs the same
+    stall and admission machinery the hybrid already has.</li>
   </ul>
 
   <h3>Two things not to relearn</h3>
