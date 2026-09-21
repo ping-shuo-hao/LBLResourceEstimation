@@ -36,6 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Design.angles import (                  # noqa: E402
     CLIFFORD_ATOL, is_clifford_angle, needs_magic)
+from teleportation.GateModel.Design.frame_state import FrameState  # noqa: E402
+from teleportation.GateModel.Design.Gate_tracking import compile_frames  # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.simulation import (                     # noqa: E402
     Record, IDLE, SimResult, clifford_residual)
@@ -50,6 +52,14 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xBA5E11E)
+    frame = FrameState(lambda: 0 if coin.random() < 0.5 else 1)
+    # criterion sets for the explicit-bit branch decision. Standard
+    # injection holds its data wire for the whole ladder, so an earlier
+    # gadget's residue cannot propagate before it resolves — these sets
+    # are therefore always already known here, and never stall.
+    _comp = compile_frames(dag, clifford_atol)
+    _crit = {j: set(a.crit) for j, a in _comp.annotations.items()}
+    _label = {j: a.label for j, a in _comp.annotations.items()}
 
     def is_cliff(theta):
         """This run's Clifford test: the single policy from angles.py,
@@ -119,7 +129,15 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             indeg[c] -= 1
 
     def finish(j, end):
+        """Completing a gadget ALWAYS resolves its label. Keeping this in
+        one place is deliberate: a completion path that sets a resolution
+        time without a value leaves every reader waiting forever."""
         nonlocal last_end
+        lbl = _label.get(j)
+        if lbl is not None and lbl not in frame.value:
+            m = frame.sample()
+            frame.resolve(lbl, m, end)
+            frame.record(end, j, "foldback", m, (), True, f"M={m}")
         executed[j] = True
         unlock(j)
         last_end = max(last_end, end)
@@ -171,7 +189,20 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     finish(j, g["until"])
                     del gad[j]
                     continue
-                if coin.random() < 0.5:                              # success
+                bit = frame.sample()
+                crit = _crit.get(j, set())
+                if not frame.known(crit):
+                    # Structurally unreachable: standard injection holds its
+                    # data wire for the whole ladder, so an earlier gadget's
+                    # residue cannot reach this axis before that gadget has
+                    # resolved. Fail loudly rather than stall silently if a
+                    # future model change breaks that argument.
+                    raise RuntimeError(
+                        f"baseline: criterion for node {j} unresolved at "
+                        f"round {t} (missing {sorted(crit - set(frame.value))})"
+                        " — the standard arm should never wait on a frame")
+                frame.record(t, j, "rung", bit, crit, True)
+                if frame.succeeds(bit, crit):                        # success
                     discard((j, g["kr"] + 1), t)                     # spec unused
                     finish(j, g["until"])
                     del gad[j]
@@ -324,7 +355,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     row[q] = IDLE
             cyc.append(row)
         history.append(cyc)
-    return SimResult(history, n, k, r, cycles, last_end)
+    res = SimResult(history, n, k, r, cycles, last_end)
+    res.bits = frame.log
+    return res
 
 
 def main():

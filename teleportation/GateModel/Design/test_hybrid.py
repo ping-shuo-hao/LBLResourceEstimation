@@ -56,6 +56,11 @@ def run(circ, k, r=17, seed=0, coins=None, traces=None, exp_rounds=34,
                 super().expected_prepare_rounds(angle)
 
     class Coin:
+        """Scripted MEASUREMENT BITS (not "success"). True -> bit 0,
+        False -> bit 1. Whether a bit means success is now DERIVED:
+        a general rung succeeds iff bit XOR parity(f_i) == 0, and a
+        t-like outcome is benign iff bit XOR parity(f_i) == BENIGN,
+        where BENIGN is 0 for T and 1 for Tdg."""
         def __init__(self, s): self.rng, self.i = OrigR(s), 0
         def random(self):
             if coins is None:
@@ -375,14 +380,18 @@ def s18_tlike_clifford_factor_is_executed():
 
 def s19_negative_tlike_repair_uses_sdg():
     """A failed tdg injection lands on +pi/4, so the repair is SDG, not S
-    (reviewer run 082: using S leaves an untracked Z)."""
-    res = run(build(1, "tdg q[0];\nh q[0];\n"), k=4, coins=[False],
+    (reviewer run 082: using S leaves an untracked Z).
+
+    BENIGN is 0 for T and 1 for Tdg, so the NON-benign bit differs by
+    sign: bit 0 is bad for tdg, bit 1 is bad for t. The scripted-coin
+    harness supplies raw bits (True -> 0, False -> 1)."""
+    res = run(build(1, "tdg q[0];\nh q[0];\n"), k=4, coins=[True],
               traces=[[1]], plan=plan_none_parallel())
     ops = [rec.operation for cyc in res.history for row in cyc
            for rec in row.values()]
     assert any(o.startswith("SDG(") for o in ops), "tdg repaired with S"
     res2 = run(build(1, "t q[0];\nh q[0];\n"), k=4, coins=[False],
-               traces=[[1]], plan=plan_none_parallel())
+               traces=[[1]], plan=plan_none_parallel())    # bit 1 = bad for t
     ops2 = [rec.operation for cyc in res2.history for row in cyc
             for rec in row.values()]
     assert any(o.startswith("S(") for o in ops2), "t repaired with SDG"

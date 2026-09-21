@@ -45,8 +45,11 @@ def run(args):
         from teleportation.GateModel.Design.hybrid_simulation import simulate
         res = simulate(path, k=k, r=R, seed=seed)
         stats = res.stats
+    # scalar stats only — the per-run bit log and span maps are not JSON
     return {"proto": proto, "circuit": name, "k": k, "seed": seed,
-            "cycles": res.cycles, **{f"s_{a}": b for a, b in stats.items()}}
+            "cycles": res.cycles,
+            **{f"s_{a}": b for a, b in stats.items()
+               if isinstance(b, (int, float)) and not isinstance(b, bool)}}
 
 
 def main():

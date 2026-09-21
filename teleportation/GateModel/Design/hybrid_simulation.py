@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Design.angles import (                  # noqa: E402
     CLIFFORD_ATOL, is_clifford_angle, needs_magic)
+from teleportation.GateModel.Design.frame_state import FrameState  # noqa: E402
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.simulation import (                     # noqa: E402
@@ -65,13 +66,16 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              tight_free_max=1, grant_min_free=2,
              dynamic_budget=False, cascade="balanced-large",
              race_ceil=False, spec_depth=1, frame_gate_parallel=True,
-             clifford_atol=CLIFFORD_ATOL):
+             clifford_atol=CLIFFORD_ATOL, frame_cap=4):
     dag = GateDAG(circuit)
     comp = compile_frames(dag, clifford_atol)
     nnode = len(dag.nodes)
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xBA5E11E)   # baseline-aligned stream
+    # explicit measurement bits: s = 0 is the "criterion-satisfied" outcome
+    # when parity(f) = 0, which keeps scripted-coin tests meaningful
+    frame = FrameState(lambda: 0 if coin.random() < 0.5 else 1)
 
     def is_cliff(theta):
         """This run's Clifford test: the single policy from angles.py,
@@ -159,7 +163,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                   "cliff_k": getattr(a, "cliff_k", 0),
                   "kr": 1, "host": None, "patch": None, "until": 0,
                   "theta": theta_of(j), "crit": set(a.crit),
-                  "label": a.label, "coin_pending": None}
+                  "label": a.label, "coin_pending": None,
+                  "benign": getattr(a, "benign", 0)}
     last_end = 0
 
 
@@ -189,6 +194,25 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
 
     label_owner = {a.label: j for j, a in ann.items()
                    if a.label is not None}
+
+
+    def assert_resolved(j, g):
+        """Guard: deleting a gadget whose label never got a VALUE strands
+        every reader of that label (this deadlocked qft_8)."""
+        lbl = g.get("label")
+        assert lbl is None or lbl in frame.value, (
+            f"node {j} completed without resolving label {lbl}")
+
+    def resolve_label(j, g, when):
+        """A gadget's fold-back outcome M_i. Every completion path must go
+        through here: a label that gets a resolution TIME but no VALUE
+        leaves its readers waiting forever (that bug deadlocked qft_8)."""
+        if g.get("label") is None:
+            return
+        m = frame.sample()
+        frame.resolve(g["label"], m, when)
+        frame.record(when, j, "foldback", m, (), True, f"M={m}")
+        label_time[g["label"]] = when
 
     def crit_ok(g, t):
         """Mixed-mode frame rule (user spec): STANDARD/tlike interpretation
@@ -277,12 +301,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                              f"waiting Rz({rung_angle(g):.3f}) state")
                 elif ph == "merging":                # parallel rung end
                     g["patch"] = None
-                    g["coin_pending"] = coin.random() < 0.5
+                    g["coin_pending"] = frame.sample()      # s_k
                     g["phase"] = "await_par"
                     set_wait(aq(g["host"]), g["until"], "waiting frame")
                 elif ph == "s_inject":               # standard rung end
                     g["patch"] = None
-                    g["coin_pending"] = coin.random() < 0.5
+                    g["coin_pending"] = frame.sample()      # s_k
                     g["phase"] = "await_std"         # data stays blocked
                     set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
                 elif ph == "cliff_corr":
@@ -292,31 +316,35 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                         anc[g["host"]]["until"] = t + r
                         last_end = max(last_end, t + r)
                     else:
-                        label_time[g["label"]] = g["until"]
+                        resolve_label(j, g, g["until"])
                         finish(j, g["until"])
                         discard_gadget(j, t)
+                        assert_resolved(j, g)
                         del gad[j]
                 elif ph == "xmeas":
                     anc[g["host"]] = {"role": "idle", "until": 0, "job": None}
                     hosts_in_use -= 1
                     if "host_spans" in stats and j in stats["host_spans"]:
                         stats["host_spans"][j][1] = g["until"]
-                    label_time[g["label"]] = g["until"]
+                    resolve_label(j, g, g["until"])
                     discard_gadget(j, t)
+                    assert_resolved(j, g)
                     del gad[j]
                 elif ph == "tmerge":
                     g["patch"] = None
-                    g["coin_pending"] = coin.random() < 0.5
+                    g["coin_pending"] = frame.sample()      # raw t-like bit
                     g["phase"] = "await_t"
                     set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
                 elif ph == "cliff_tail":
                     finish(j, g["until"])
                     discard_gadget(j, t)
+                    assert_resolved(j, g)
                     del gad[j]
                 elif ph == "s_corr":
                     label_time[g["label"] or -j - 1] = g["until"]
                     if tlike_done(j, g, g["until"]) == "done":
                         discard_gadget(j, t)
+                        assert_resolved(j, g)
                         del gad[j]
 
         # ---- frame-gated interpretation --------------------------------------
@@ -331,15 +359,26 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             # owners can still be pending — a standard-mode owner holds its
             # data patch, so its label always resolves before a successor on
             # that wire can start.
+            # The criterion needs parity(f_i). If any label in f_i is still
+            # unknown the gadget CANNOT tell success from failure, so it
+            # stalls, holding its ancilla. This is the whole frame gate:
+            # missing information, not a policy choice.
             gated = ("await_std", "await_t") if not frame_gate_parallel else \
                     ("await_std", "await_t", "await_par")
-            if ph in gated and not crit_ok(g, t):
+            if ph in gated and not frame.known(g["crit"]):
                 stats["frame_wait_rounds"] += r
                 stats["host_frame_wait"] = stats.get("host_frame_wait", 0) + (
                     r if ph == "await_par" else 0)
                 continue
-            good = g["coin_pending"]
+            bit = g["coin_pending"]
             g["coin_pending"] = None
+            if ph == "await_t":
+                good = frame.benign(bit, g["crit"], g.get("benign"))
+            else:
+                good = frame.succeeds(bit, g["crit"])
+            frame.record(t, j, "tlike" if ph == "await_t" else "rung",
+                         bit, g["crit"], True,
+                         "benign" if good else "correction")
             if ph == "await_par":
                 if good:
                     discard_job((j, g["kr"] + 1), t)
@@ -368,9 +407,10 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                                  f"waiting Rz({rung_angle(g):.3f}) state")
             elif ph == "await_std":
                 if good:
-                    label_time[g["label"]] = t
+                    resolve_label(j, g, t)
                     finish(j, t)
                     discard_gadget(j, t)
+                    assert_resolved(j, g)
                     del gad[j]
                 else:
                     g["kr"] += 1
@@ -379,9 +419,10 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                         op = clifford_residual(rung_angle(g))
                         q = dag.nodes[j].qubits[0]
                         if op is None:
-                            label_time[g["label"]] = t
+                            resolve_label(j, g, t)
                             finish(j, t)
                             discard_gadget(j, t)
+                            assert_resolved(j, g)
                             del gad[j]
                         else:
                             g["phase"], g["until"] = "cliff_corr", t + r
@@ -394,6 +435,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 if good:
                     if tlike_done(j, g, t) == "done":
                         discard_gadget(j, t)
+                        assert_resolved(j, g)
                         del gad[j]
                 else:
                     g["phase"] = "s_wait"
@@ -532,6 +574,20 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 modes[j] = "standard"
                 last_end = max(last_end, t + r)
                 continue
+            # frame admission control (PBC lesson): a gadget whose criterion
+            # is still unknown will stall holding its host, and stalled hosts
+            # starve the very gadget whose label they wait on. Cap how many
+            # such waiters may be hosted at once; at least one host must
+            # belong to a gadget that can progress.
+            if j in granted and not frame.known(g["crit"]):
+                cap = min(frame_cap, max(0, plan_h - 1))
+                waiting_hosts = sum(
+                    1 for jj, gg in gad.items()
+                    if gg["host"] is not None and not frame.known(gg["crit"]))
+                if waiting_hosts >= cap:
+                    granted.discard(j)
+                    stats["frame_admit_blocks"] = stats.get(
+                        "frame_admit_blocks", 0) + 1
             if j in granted and free_now and \
                     (len(free_now) >= grant_min_free or not gen_pending):
                 host = free_now.pop(0)
@@ -706,6 +762,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     row[q] = IDLE
             cyc.append(row)
         history.append(cyc)
+    stats["bits"] = frame.log
+    stats["labels"] = dict(frame.value)
     stats["h_max"] = plan.h_max
     stats["g_reserve"] = plan.g_reserve
     return HybridResult(history, n, k, r, cycles, last_end, modes, stats)

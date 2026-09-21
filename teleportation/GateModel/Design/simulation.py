@@ -85,6 +85,7 @@ IDLE = Record("Idle", 0)
 @dataclass
 class SimResult:
     history: list                    # [cycle][round]{qubit: Record}
+    # bits: per-run measurement-outcome log, attached after construction
     n: int                           # data qubits
     k: int                           # ancillas
     r: int                           # rounds per logical cycle
