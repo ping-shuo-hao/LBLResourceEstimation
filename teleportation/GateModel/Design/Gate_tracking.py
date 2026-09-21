@@ -151,7 +151,17 @@ def compile_frames(dag_or_src, atol=CLIFFORD_ATOL):
             sign, cliff_k = tlike_parts(nd.name, nd.theta, atol)
             out.annotations[j] = Annotation(
                 j, "tlike", q, crit=crit, sign=sign, cliff_k=cliff_k,
-                benign=0 if sign > 0 else 1)
+                # s = 0 is benign for BOTH signs. Injecting |m_th> and
+                # measuring the resource in Z applies Rz(+th) on s=0 and
+                # Rz(-th) on s=1, so s=0 needs no repair whatever th is;
+                # the SIGN picks WHICH repair the bad branch owes (S for
+                # +pi/4, SDG for -pi/4), not which branch is bad. Making
+                # this sign-dependent inverts every tdg outcome -- the
+                # repair rate is unchanged (the bit is unbiased), so it
+                # hides in aggregate timings and only shows up as a
+                # disagreement with the baseline on an identical bit
+                # stream. Verified by exact state-vector simulation.
+                benign=0)
             for m in crit:
                 out.dependents.setdefault(m, []).append(j)
             continue                           # no frame residue (correction applied)

@@ -562,17 +562,28 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 continue
             patch = held[0]
             if g["kind"] == "tlike":
+                # Standard-mode t-like injection is the SAME primitive as a
+                # standard general injection -- CX against the resource
+                # patch, then measure that patch -- so it is billed the same
+                # 2r. It used to cost r here (the CX alone, with the
+                # measurement never billed), which silently handed the
+                # hybrid a free half-injection on every t/tdg. That is not a
+                # small corner: t-like gates are ~33% of all magic-consuming
+                # gates in the MQT set and 100% of them in the adders, so it
+                # inflated exactly the circuits the comparison leans on.
+                # Freeing the data wire early is the PARALLEL mode's claim,
+                # and it has to be paid for with a host, not granted here.
                 reclaim_siblings((j, 1), patch, t)
-                lbl = f"CX({q},{aq(patch)})"
+                lbl = f"Inject Rz({g['theta']:.3f}) CX({q},{aq(patch)})+MZ"
                 close_wait(aq(patch), t)
-                add_seg(q, t, t + r, lbl)
-                add_seg(aq(patch), t, t + r, lbl)
-                anc[patch] = {"role": "merge", "until": t + r, "job": None}
-                data_busy[q] = t + r
-                g["phase"], g["until"] = "tmerge", t + r
+                add_seg(q, t, t + 2 * r, lbl)
+                add_seg(aq(patch), t, t + 2 * r, lbl)
+                anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
+                data_busy[q] = t + 2 * r
+                g["phase"], g["until"] = "tmerge", t + 2 * r
                 g["mode"] = "standard"
                 modes[j] = "standard"
-                last_end = max(last_end, t + r)
+                last_end = max(last_end, t + 2 * r)
                 continue
             # frame admission control (PBC lesson): a gadget whose criterion
             # is still unknown will stall holding its host, and stalled hosts

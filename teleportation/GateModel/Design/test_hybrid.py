@@ -258,8 +258,21 @@ def s10_tlike_paths():
     res = run(c, k=2, coins=[True, False], traces=[[1]],
               plan=plan_none_parallel())
     ops0 = [op for _, op in ops_on(res, 0)]
-    assert any(op.startswith("S(") for op in ops0)      # bad coin -> S
-    assert any(op.startswith("CX(") for op in ops0)
+    assert any(op.startswith("S(") for op in ops0)      # bad bit -> S
+    # A standard-mode t-like injection is billed as a full injection
+    # (CX against the resource patch + MZ of that patch), identical to a
+    # standard general injection -- not a bare CX. See the note at the
+    # t-like branch in hybrid_simulation for why the difference mattered.
+    assert any(op.startswith("Inject Rz(") and "+MZ" in op for op in ops0)
+    assert not any(op.startswith("CX(") for op in ops0), \
+        "t-like billed as a bare CX -- the resource measurement is unpaid"
+    # and it really occupies two logical cycles, like the general path
+    one = run(build(1, "t q[0];\n"), k=2, coins=[True], traces=[[1]],
+              plan=plan_none_parallel())
+    span = sum(1 for cyc in one.history
+               if any(rec.operation.startswith("Inject Rz(")
+                      for row in cyc for rec in row.values()))
+    assert span == 2, f"t-like injection spans {span} cycles, expected 2"
 
 
 def s11_racing_first_finisher():
@@ -382,11 +395,16 @@ def s19_negative_tlike_repair_uses_sdg():
     """A failed tdg injection lands on +pi/4, so the repair is SDG, not S
     (reviewer run 082: using S leaves an untracked Z).
 
-    BENIGN is 0 for T and 1 for Tdg, so the NON-benign bit differs by
-    sign: bit 0 is bad for tdg, bit 1 is bad for t. The scripted-coin
-    harness supplies raw bits (True -> 0, False -> 1)."""
-    res = run(build(1, "tdg q[0];\nh q[0];\n"), k=4, coins=[True],
-              traces=[[1]], plan=plan_none_parallel())
+    BENIGN is 0 for BOTH signs -- s=0 applies Rz(+th) and needs no repair
+    whatever th is -- so bit 1 is the bad branch for t and tdg alike, and
+    the sign selects only WHICH Clifford the bad branch owes. (An earlier
+    revision of this test asserted a sign-dependent benign value, which
+    was wrong: it inverted every tdg outcome. Because the bit is unbiased
+    the repair RATE was unchanged, so timings looked fine and only a
+    bit-for-bit comparison against the baseline exposed it -- see s21.)
+    The scripted-coin harness supplies raw bits (True -> 0, False -> 1)."""
+    res = run(build(1, "tdg q[0];\nh q[0];\n"), k=4, coins=[False],
+              traces=[[1]], plan=plan_none_parallel())    # bit 1 = bad
     ops = [rec.operation for cyc in res.history for row in cyc
            for rec in row.values()]
     assert any(o.startswith("SDG(") for o in ops), "tdg repaired with S"
@@ -418,6 +436,92 @@ def s20_frame_wait_is_visible_and_modes_returned():
             hit = True
             break
     assert hit, "no frame wait produced in 12 seeds"
+
+
+def s21_h0_matches_baseline_gadget_semantics():
+    """The two arms must agree on WHAT EACH MEASUREMENT MEANS.
+
+    Why this test exists. The hybrid-vs-baseline comparison used to be
+    checked by running both on the same seed, and at H = 0 they agreed
+    cycle-for-cycle. Explicit bits ended that coupling: the arms now draw
+    a different NUMBER of bits in a different ORDER (the hybrid samples a
+    rung bit and the fold-back M at different points than the baseline's
+    finish()), so equal seeds stopped meaning equal trajectories and the
+    check decayed into a noisy estimate -- at 10 seeds the small-k ratio
+    reads anywhere from 0.97 to 1.12, which is sampling noise, not signal.
+
+    The repair is to stop relying on stream alignment and drive BOTH arms
+    from the same DETERMINISTIC bit pattern. Then the outcomes are equal
+    by construction and any divergence is a difference in the MODEL.
+
+    Scope, stated precisely. H = 0 makes every gadget standard-mode (part
+    B asserts that), but it does NOT make the hybrid the baseline: the two
+    keep their own prep and admission ordering, so on a circuit with
+    several ready rotations they may pick different ones first and drift
+    apart legitimately. Part A therefore uses strictly SEQUENTIAL circuits
+    -- one rotation eligible at a time, no ordering freedom -- where the
+    schedule is forced and any difference must come from the gadget
+    semantics: how many rungs an outcome costs, which outcome is benign,
+    and what each injection is billed.
+
+    It has teeth: both bugs found on 2026-09-21 break part A. The
+    sign-dependent BENIGN inverted every tdg outcome, and the standard
+    t-like injection was billed r (the CX alone, resource measurement
+    unpaid) instead of 2r like every other injection.
+    """
+    import teleportation.GateModel.Design.baseline_simulation as bs
+
+    def fixed(pattern):
+        class C:
+            def __init__(self, s): self.i = 0
+            def random(self):
+                v = 0.0 if pattern[self.i % len(pattern)] == 0 else 0.75
+                self.i += 1
+                return v
+        return type("m", (), {"Random": C})
+
+    patterns = [(0,), (1, 0), (1, 1, 0), (0, 1), (1, 1, 1, 0), (1,)]
+    global CASES
+
+    # -- A: semantics, on circuits with no ordering freedom ----------------
+    sequential = {
+        "t":        build(1, "t q[0];\nh q[0];\n"),
+        "tdg":      build(1, "tdg q[0];\nh q[0];\n"),
+        "t,tdg":    build(1, "t q[0];\nh q[0];\ntdg q[0];\nh q[0];\n"),
+        "rz":       build(1, "rz(0.3) q[0];\nh q[0];\n"),
+        "rz,t":     build(1, "rz(0.3) q[0];\nh q[0];\nt q[0];\nh q[0];\n"),
+        "tdg,rz":   build(1, "tdg q[0];\nh q[0];\nrz(0.7) q[0];\n"),
+    }
+    for name, c in sequential.items():
+        for pattern in patterns:
+            for k in (1, 2, 4, 8):
+                m = fixed(pattern)
+                with patch.object(hs, "random", m), \
+                     patch.object(bs, "random", m):
+                    h = hs.simulate(c, k=k, r=17, seed=0, h_frac=0.0)
+                    b = bs.simulate(c, k=k, r=17, seed=0)
+                CASES += 2
+                assert h.cycles == b.cycles, (
+                    f"H=0 gadget semantics differ on '{name}': "
+                    f"pattern={pattern} k={k} "
+                    f"hybrid={h.cycles} baseline={b.cycles}")
+
+    # -- B: structural -- H = 0 never grants a host ------------------------
+    parallel_circuits = [
+        build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\n"
+                 "h q[1];\nrz(0.9) q[1];\ntdg q[0];\n"),
+        build(3, "t q[0];\nrz(1.1) q[1];\ncx q[0],q[2];\nrz(0.4) q[2];\n"
+                 "h q[0];\nrz(0.8) q[0];\ns q[1];\nrz(0.2) q[1];\n"),
+    ]
+    for c in parallel_circuits:
+        for pattern in patterns:
+            for k in (2, 6, 12):
+                m = fixed(pattern)
+                with patch.object(hs, "random", m):
+                    h = hs.simulate(c, k=k, r=17, seed=0, h_frac=0.0)
+                CASES += 1
+                assert not any(v == "parallel" for v in h.modes.values()), \
+                    f"H=0 still granted a host: k={k} pattern={pattern}"
 
 
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("s")
