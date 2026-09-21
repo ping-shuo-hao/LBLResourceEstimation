@@ -29,6 +29,7 @@ tolerance is the `clifford_atol` argument).
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 import sys
@@ -110,30 +111,50 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     segs = [[] for _ in range(n + k)]
     waits = {}
 
-    def add_seg(q, s, e, op, stage=None):
+    # Measurement registry. A segment carries a measurement id instead of an
+    # outcome because the outcome is not known when the op is scheduled: the
+    # bit is drawn when the op COMPLETES, at the end of its logical cycle. The
+    # id lets that later draw land on the right record.
+    meas_out = {}                               # mid -> 0 / 1 / None
+    _mid_seq = itertools.count()
+
+    def new_meas(value=None):
+        """Register a measurement; returns its id. `value=None` means either
+        'not drawn yet' (injection measurements, filled in on completion) or
+        'never drawn' (measurements of the original circuit)."""
+        m = next(_mid_seq)
+        meas_out[m] = value
+        return m
+
+    def record_outcome(mid, bit):
+        """Attach a drawn bit to its measurement record."""
+        if mid is not None:
+            meas_out[mid] = bit
+
+    def add_seg(q, s, e, op, stage=None, mid=None):
         if q in waits:
             ws, wl = waits.pop(q)
             if s > ws:
-                segs[q].append((ws, s, wl, None))
-        segs[q].append((s, e, op, stage))
+                segs[q].append((ws, s, wl, None, None))
+        segs[q].append((s, e, op, stage, mid))
 
     def set_wait(q, s, label):
         # flush any different pending wait first, or its record is lost
         if q in waits:
             ws, wl = waits[q]
             if wl != label and s > ws:
-                segs[q].append((ws, s, wl, None))
+                segs[q].append((ws, s, wl, None, None))
         waits[q] = (s, label)
 
     def close_wait(q, e):
         if q in waits:
             ws, wl = waits.pop(q)
             if e > ws:
-                segs[q].append((ws, e, wl, None))
+                segs[q].append((ws, e, wl, None, None))
 
     def cut_future(q, now):
-        segs[q] = [(s, min(e, now), op, st) for (s, e, op, st) in segs[q]
-                   if s < now]
+        segs[q] = [(s, min(e, now), op, st, mi)
+                   for (s, e, op, st, mi) in segs[q] if s < now]
         close_wait(q, now)
 
     # -- runtime state ---------------------------------------------------------
@@ -206,12 +227,17 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     def resolve_label(j, g, when):
         """A gadget's fold-back outcome M_i. Every completion path must go
         through here: a label that gets a resolution TIME but no VALUE
-        leaves its readers waiting forever (that bug deadlocked qft_8)."""
+        leaves its readers waiting forever (that bug deadlocked qft_8).
+
+        For a parallel gadget this bit IS the host's X-measurement, so it is
+        also attached to that MX record; a standard gadget has no MX and
+        carries the label on its blocking data patch instead."""
         if g.get("label") is None:
             return
         m = frame.sample()
         frame.resolve(g["label"], m, when)
         frame.record(when, j, "foldback", m, (), True, f"M={m}")
+        record_outcome(g.pop("mx_meas", None), m)
         label_time[g["label"]] = when
 
     def crit_ok(g, t):
@@ -237,6 +263,19 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         executed[j] = True
         unlock(j)
         last_end = max(last_end, end)
+
+    def measure_site(i, s, e, op, mid):
+        """A resource patch's life ends at its MEASUREMENT.
+
+        Rather than assigning each operation a duration and releasing the
+        patch when that duration elapses, the patch is handed to its
+        measurement op and returns to the pool when that op completes. One
+        rule covers every consumer -- standard rung, parallel merge, t-like
+        injection -- so a patch can never be freed by an op that did not
+        actually consume it, and can never outlive the measurement that did.
+        """
+        add_seg(aq(i), s, e, op, mid=mid)
+        anc[i] = {"role": "measuring", "until": e, "job": None}
 
     def sites_for(job):
         return [i for i, a in enumerate(anc)
@@ -274,7 +313,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             gate_end_events.remove((end, j))
             finish(j, end)
         for i, a in enumerate(anc):
-            if a["role"] == "merge" and a["until"] <= t:
+            if a["role"] == "measuring" and a["until"] <= t:
                 anc[i] = {"role": "idle", "until": 0, "job": None}
         matured = sorted((a["until"], i) for i, a in enumerate(anc)
                          if a["role"] == "prep" and a["until"] <= t)
@@ -301,18 +340,23 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                              f"waiting Rz({rung_angle(g):.3f}) state")
                 elif ph == "merging":                # parallel rung end
                     g["patch"] = None
+                    # the bit exists at the END of the measuring cycle
                     g["coin_pending"] = frame.sample()      # s_k
+                    record_outcome(g.pop("meas", None), g["coin_pending"])
                     g["phase"] = "await_par"
                     set_wait(aq(g["host"]), g["until"], "waiting frame")
                 elif ph == "s_inject":               # standard rung end
                     g["patch"] = None
                     g["coin_pending"] = frame.sample()      # s_k
+                    record_outcome(g.pop("meas", None), g["coin_pending"])
                     g["phase"] = "await_std"         # data stays blocked
                     set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
                 elif ph == "cliff_corr":
                     if g["mode"] == "parallel":
                         g["phase"], g["until"] = "xmeas", t + r
-                        add_seg(aq(g["host"]), t, t + r, f"MX({aq(g['host'])})")
+                        g["mx_meas"] = new_meas()
+                        add_seg(aq(g["host"]), t, t + r,
+                                f"MX({aq(g['host'])})", mid=g["mx_meas"])
                         anc[g["host"]]["until"] = t + r
                         last_end = max(last_end, t + r)
                     else:
@@ -333,6 +377,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 elif ph == "tmerge":
                     g["patch"] = None
                     g["coin_pending"] = frame.sample()      # raw t-like bit
+                    record_outcome(g.pop("meas", None), g["coin_pending"])
                     g["phase"] = "await_t"
                     set_wait(dag.nodes[j].qubits[0], g["until"], "waiting frame")
                 elif ph == "cliff_tail":
@@ -383,7 +428,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 if good:
                     discard_job((j, g["kr"] + 1), t)
                     g["phase"], g["until"] = "xmeas", t + r
-                    add_seg(aq(g["host"]), t, t + r, f"MX({aq(g['host'])})")
+                    g["mx_meas"] = new_meas()
+                    add_seg(aq(g["host"]), t, t + r,
+                            f"MX({aq(g['host'])})", mid=g["mx_meas"])
                     anc[g["host"]]["until"] = t + r
                     last_end = max(last_end, t + r)
                 else:
@@ -393,8 +440,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                         op = clifford_residual(rung_angle(g))
                         if op is None:
                             g["phase"], g["until"] = "xmeas", t + r
+                            g["mx_meas"] = new_meas()
                             add_seg(aq(g["host"]), t, t + r,
-                                    f"MX({aq(g['host'])})")
+                                    f"MX({aq(g['host'])})", mid=g["mx_meas"])
                         else:
                             g["phase"], g["until"] = "cliff_corr", t + r
                             add_seg(aq(g["host"]), t, t + r,
@@ -468,12 +516,16 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                               if a["role"] == "holding"
                               and a["job"] == (j, g["kr"])), None)
                 if patch is not None:
+                    # The merge measures the joint parity of host and patch --
+                    # it IS this rung's measurement, so the patch is consumed
+                    # by it and the outcome lands on the patch's record.
                     lbl = f"Merge({aq(g['host'])},{aq(patch)}) Rz({rung_angle(g):.3f})"
                     close_wait(aq(patch), t)
                     close_wait(aq(g["host"]), t)
                     add_seg(aq(g["host"]), t, t + r, lbl)
-                    add_seg(aq(patch), t, t + r, lbl)
-                    anc[patch] = {"role": "merge", "until": t + r, "job": None}
+                    mid = new_meas()
+                    measure_site(patch, t, t + r, lbl, mid)
+                    g["meas"] = mid
                     anc[g["host"]]["until"] = t + r
                     g["phase"], g["patch"], g["until"] = "merging", patch, t + r
                     stats["par_rungs"] += 1
@@ -492,12 +544,19 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 continue
             patch = held[0]
             reclaim_siblings((j, g["kr"]), patch, t)
-            lbl = f"Inject Rz({rung_angle(g):.3f}) CX({q},{aq(patch)})+MZ"
+            # Two ops, not one composite: couple, then measure the resource.
+            # The patch is released by its MZ; the data stays blocked across
+            # both, because a bad outcome owes a correction on the data.
+            th = rung_angle(g)
+            cx = f"CX({q},{aq(patch)})"
+            mid = new_meas()
             close_wait(aq(patch), t)
-            add_seg(q, t, t + 2 * r, lbl)
-            add_seg(aq(patch), t, t + 2 * r, lbl)
+            add_seg(q, t, t + r, f"Inject Rz({th:.3f}) {cx}")
+            add_seg(aq(patch), t, t + r, cx)
+            add_seg(q, t + r, t + 2 * r, f"Inject Rz({th:.3f}) await MZ({aq(patch)})")
+            measure_site(patch, t + r, t + 2 * r, f"MZ({aq(patch)})", mid)
+            g["meas"] = mid
             data_busy[q] = t + 2 * r
-            anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
             g["phase"], g["patch"], g["until"] = "s_inject", patch, t + 2 * r
             stats["std_rungs"] += 1
             last_end = max(last_end, t + 2 * r)
@@ -574,11 +633,15 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 # Freeing the data wire early is the PARALLEL mode's claim,
                 # and it has to be paid for with a host, not granted here.
                 reclaim_siblings((j, 1), patch, t)
-                lbl = f"Inject Rz({g['theta']:.3f}) CX({q},{aq(patch)})+MZ"
+                th, cx = g["theta"], f"CX({q},{aq(patch)})"
+                mid = new_meas()
                 close_wait(aq(patch), t)
-                add_seg(q, t, t + 2 * r, lbl)
-                add_seg(aq(patch), t, t + 2 * r, lbl)
-                anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
+                add_seg(q, t, t + r, f"Inject Rz({th:.3f}) {cx}")
+                add_seg(aq(patch), t, t + r, cx)
+                add_seg(q, t + r, t + 2 * r,
+                        f"Inject Rz({th:.3f}) await MZ({aq(patch)})")
+                measure_site(patch, t + r, t + 2 * r, f"MZ({aq(patch)})", mid)
+                g["meas"] = mid
                 data_busy[q] = t + 2 * r
                 g["phase"], g["until"] = "tmerge", t + 2 * r
                 g["mode"] = "standard"
@@ -630,12 +693,16 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             g["mode"] = "standard"
             modes[j] = "standard"
             reclaim_siblings((j, 1), patch, t)
-            lbl = f"Inject Rz({rung_angle(g):.3f}) CX({q},{aq(patch)})+MZ"
+            th, cx = rung_angle(g), f"CX({q},{aq(patch)})"
+            mid = new_meas()
             close_wait(aq(patch), t)
-            add_seg(q, t, t + 2 * r, lbl)
-            add_seg(aq(patch), t, t + 2 * r, lbl)
+            add_seg(q, t, t + r, f"Inject Rz({th:.3f}) {cx}")
+            add_seg(aq(patch), t, t + r, cx)
+            add_seg(q, t + r, t + 2 * r,
+                    f"Inject Rz({th:.3f}) await MZ({aq(patch)})")
+            measure_site(patch, t + r, t + 2 * r, f"MZ({aq(patch)})", mid)
+            g["meas"] = mid
             data_busy[q] = t + 2 * r
-            anc[patch] = {"role": "merge", "until": t + 2 * r, "job": None}
             g["phase"], g["until"] = "s_inject", t + 2 * r
             stats["std_rungs"] += 1
             last_end = max(last_end, t + 2 * r)
@@ -648,9 +715,15 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             qs = dag.nodes[j].qubits
             if all(data_busy[q] <= t for q in qs):
                 lbl = f"{dag.nodes[j].name.upper()}({','.join(map(str, qs))})"
+                # A measurement carried by the ORIGINAL circuit is registered
+                # as a measurement but its outcome stays None: the protocol
+                # never branches on it, so no bit is drawn. That is what
+                # distinguishes it from an injection measurement, which always
+                # carries the 0/1 the frame tracker used.
+                mid = new_meas(None) if dag.nodes[j].name == "m_z" else None
                 for q in qs:
                     data_busy[q] = t + r
-                    add_seg(q, t, t + r, lbl)
+                    add_seg(q, t, t + r, lbl, mid=mid)
                 gate_end_events.append((t + r, j))
                 last_end = max(last_end, t + r)
 
@@ -726,7 +799,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         stats["data_block_rounds"] += r * len(blocked)
 
         running = (gate_end_events
-                   or any(a["role"] in ("prep", "merge") for a in anc)
+                   or any(a["role"] in ("prep", "measuring") for a in anc)
                    or any(g["phase"] in ("cx", "s_inject", "merging",
                                          "cliff_corr", "xmeas", "tmerge",
                                          "s_corr", "cliff_tail")
@@ -767,8 +840,9 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 while ptr[q] < len(segs[q]) and segs[q][ptr[q]][1] <= tt:
                     ptr[q] += 1
                 if ptr[q] < len(segs[q]) and segs[q][ptr[q]][0] <= tt:
-                    s0, s1, op, st = segs[q][ptr[q]]
-                    row[q] = Record(op, s1 - 1 - tt, st)
+                    s0, s1, op, st, mi = segs[q][ptr[q]]
+                    row[q] = Record(op, s1 - 1 - tt, st,
+                                    meas_out.get(mi) if mi is not None else None)
                 else:
                     row[q] = IDLE
             cyc.append(row)

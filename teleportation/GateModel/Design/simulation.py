@@ -73,10 +73,26 @@ class Record:
     operation: str
     duration: int                    # rounds remaining after this one
     stage: Optional[int] = None      # factory: 1 = racing, 2 = expansion
+    outcome: Optional[int] = None    # measurement result, see below
+
+    # `outcome` is populated only on rounds belonging to a MEASUREMENT op:
+    #   0 / 1  -- an injection measurement (a ladder rung's MZ of the resource
+    #             patch, or the fold-back MX of a host). This is the actual
+    #             sampled bit, the same one the frame tracker branched on, so a
+    #             history is enough to replay the run's Pauli frame.
+    #   None   -- a measurement carried by the ORIGINAL circuit (an `m_z` node).
+    #             The protocol never reads it, so no value is drawn.
+    # Every non-measurement op also carries None; the operation label is what
+    # says whether a record is a measurement at all.
+    #
+    # The value appears on every round of the measuring cycle, and is defined
+    # to be available at the END of that logical cycle -- which is when the
+    # simulators sample it and when a dependent gadget may use it.
 
     def __repr__(self):
         st = f" [stage {self.stage}]" if self.stage else ""
-        return f"{self.operation}{st}, duration {self.duration}"
+        out = f" -> {self.outcome}" if self.outcome is not None else ""
+        return f"{self.operation}{st}{out}, duration {self.duration}"
 
 
 IDLE = Record("Idle", 0)

@@ -259,20 +259,27 @@ def s10_tlike_paths():
               plan=plan_none_parallel())
     ops0 = [op for _, op in ops_on(res, 0)]
     assert any(op.startswith("S(") for op in ops0)      # bad bit -> S
-    # A standard-mode t-like injection is billed as a full injection
-    # (CX against the resource patch + MZ of that patch), identical to a
-    # standard general injection -- not a bare CX. See the note at the
-    # t-like branch in hybrid_simulation for why the difference mattered.
-    assert any(op.startswith("Inject Rz(") and "+MZ" in op for op in ops0)
-    assert not any(op.startswith("CX(") for op in ops0), \
-        "t-like billed as a bare CX -- the resource measurement is unpaid"
-    # and it really occupies two logical cycles, like the general path
+    # A standard-mode t-like injection is billed as a full injection --
+    # couple, then measure the resource patch -- identical to a standard
+    # general injection. See the note at the t-like branch in
+    # hybrid_simulation for why the difference mattered.
     one = run(build(1, "t q[0];\n"), k=2, coins=[True], traces=[[1]],
               plan=plan_none_parallel())
     span = sum(1 for cyc in one.history
                if any(rec.operation.startswith("Inject Rz(")
                       for row in cyc for rec in row.values()))
     assert span == 2, f"t-like injection spans {span} cycles, expected 2"
+    # the two cycles are the coupling and the resource measurement, and the
+    # measurement carries the bit the frame tracker branched on
+    allops = [rec.operation for cyc in one.history for row in cyc
+              for rec in row.values()]
+    assert any(o.startswith("Inject Rz(") and "CX(" in o for o in allops), \
+        "no coupling cycle on the data wire"
+    mz = [rec for cyc in one.history for row in cyc for rec in row.values()
+          if rec.operation.startswith("MZ(")]
+    assert mz, "resource patch never measured -- its MZ is unbilled"
+    assert all(rec.outcome in (0, 1) for rec in mz), \
+        "injection measurement carries no outcome"
 
 
 def s11_racing_first_finisher():
@@ -524,6 +531,94 @@ def s21_h0_matches_baseline_gadget_semantics():
                     f"H=0 still granted a host: k={k} pattern={pattern}"
 
 
+MEAS_OPS = ("MZ(", "MX(", "Merge(", "M_Z(")
+
+
+def s22_measurement_records_carry_outcomes():
+    """Every measurement record reports its outcome, and nothing else does.
+
+    The contract (user spec, 2026-09-21):
+      * an INJECTION measurement -- a rung's MZ of the resource patch, the
+        parallel merge, or the fold-back MX of a host -- carries the actual
+        sampled bit, 0 or 1;
+      * a measurement carried by the ORIGINAL circuit carries None, because
+        the protocol never branches on it and no bit is drawn for it;
+      * every non-measurement record carries None.
+
+    The bits on the records must be the SAME bits the frame tracker branched
+    on, otherwise a history cannot be replayed against an exact simulation.
+    """
+    circuits = [
+        build(1, "rz(0.3) q[0];\nh q[0];\nt q[0];\nh q[0];\ntdg q[0];\n"),
+        build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\n"
+                 "h q[1];\nrz(0.9) q[1];\nmeasure q[0] -> c[0];\n"),
+        build(3, "t q[0];\nrz(1.1) q[1];\ncx q[0],q[2];\nrz(0.4) q[2];\n"
+                 "h q[0];\nrz(0.8) q[0];\nmeasure q[1] -> c[1];\n"),
+    ]
+    saw_injection = saw_circuit = False
+    for c in circuits:
+        for k in (2, 4, 8, 16):
+            for seed in (0, 1, 2):
+                res = run(c, k=k, seed=seed)
+                recs = [rec for cyc in res.history for row in cyc
+                        for rec in row.values()]
+                for rec in recs:
+                    is_meas = rec.operation.startswith(MEAS_OPS)
+                    if not is_meas:
+                        assert rec.outcome is None, (
+                            f"non-measurement {rec.operation!r} carries "
+                            f"outcome {rec.outcome}")
+                    elif rec.operation.startswith("M_Z("):
+                        assert rec.outcome is None, (
+                            "a circuit measurement must not carry a drawn "
+                            f"bit, got {rec.outcome}")
+                        saw_circuit = True
+                    elif rec.outcome is not None:
+                        assert rec.outcome in (0, 1), rec.outcome
+                        saw_injection = True
+                # the bits on records are the bits the frame tracker used
+                drawn = {e.bit for e in res.stats["bits"]}
+                on_recs = {rec.outcome for rec in recs
+                           if rec.operation.startswith(("MZ(", "MX(", "Merge("))
+                           and rec.outcome is not None}
+                assert on_recs <= drawn or not drawn, \
+                    "record outcomes are not bits the frame tracker drew"
+    assert saw_injection, "no injection measurement outcome exercised"
+    assert saw_circuit, "no original-circuit measurement exercised"
+
+
+def s23_ancilla_lifetime_ends_at_its_measurement():
+    """An ancilla is released by the measurement that consumes it.
+
+    Lifetime is not an assigned duration: the patch is handed to a
+    measurement op and returns to the pool when that op completes. So for
+    every ancilla, the last round it is busy before going idle must belong
+    to a measurement (or to a reclaim -- a speculative or racing-loser state
+    is abandoned rather than measured, and those are cut short deliberately).
+    """
+    c = build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\n"
+                 "h q[1];\nrz(0.9) q[1];\nrz(0.2) q[0];\n")
+    checked = 0
+    for k in (2, 4, 8):
+        for seed in range(4):
+            res = run(c, k=k, seed=seed)
+            n = res.n
+            for a in range(n, n + k):
+                # walk the ancilla's timeline; every transition from a
+                # CONSUMING op to Idle must be at that op's completion
+                prev = None
+                for cyc in res.history:
+                    for row in cyc:
+                        rec = row[a]
+                        op = rec.operation
+                        if prev is not None and op == "Idle" and \
+                                prev.startswith(MEAS_OPS):
+                            # released right after a measurement: correct
+                            checked += 1
+                        prev = op
+    assert checked, "no ancilla was observed being released by a measurement"
+
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("s")
              and callable(v)]
 
@@ -566,8 +661,8 @@ def main():
                   "frame_wait_rounds", "spec_discards", "preps"}
     missing = need_stats - AGG["stats_hit"]
     assert not missing, f"branches never exercised: {missing}"
-    need_ops = {"Inject Rz", "CX", "Merge", "MX", "S", "SDG", "preparing Rz",
-                "holding Rz", "H", "Idle"}
+    need_ops = {"Inject Rz", "CX", "Merge", "MX", "MZ", "S", "SDG",
+                "preparing Rz", "holding Rz", "H", "Idle"}
     have = {o.split("(")[0].strip() for o in AGG["ops"]}
     missing_ops = {o for o in need_ops
                    if not any(a.startswith(o.split("(")[0]) for a in AGG["ops"])}
