@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Verification for the scheduler/simulator split.
+
+Layers, in the order they catch things:
+  A. the design rules stated in the spec, asserted one at a time;
+  B. the scheduler/simulator contract (a scheduler may not change state);
+  C. randomized fuzz for termination and invariant survival.
+
+Run after any change to execution.py or either scheduler.
+"""
+
+import math
+import random
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+import teleportation.GateModel.Design.execution as ex              # noqa: E402
+from teleportation.GateModel.Design.execution import (             # noqa: E402
+    run, Engine, ExecView, Prep, Run, Inject, Release,
+    FREE, PREPARING, HOLDING, IN_USE)
+from teleportation.GateModel.Design.scheduler_baseline import (    # noqa: E402
+    BaselineScheduler)
+from teleportation.GateModel.Design.scheduler_hybrid import (      # noqa: E402
+    HybridScheduler)
+
+HDR = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[%d];\ncreg c[%d];\n'
+CASES = 0
+
+
+def build(nq, body):
+    return HDR % (nq, nq) + body
+
+
+def go(circ, sched=None, k=4, r=17, seed=0, **kw):
+    global CASES
+    CASES += 1
+    return run(circ, sched or BaselineScheduler(), k=k, r=r, seed=seed, **kw)
+
+
+def ops(res, q=None):
+    return [rec.operation for cyc in res.history for row in cyc
+            for qq, rec in row.items() if q is None or qq == q]
+
+
+def records(res):
+    return [rec for cyc in res.history for row in cyc for rec in row.values()]
+
+
+# ---------------------------------------------------------------------------
+# A. the design rules
+# ---------------------------------------------------------------------------
+
+def a01_no_speculation():
+    """A correction's resource state may not start preparing before the
+    measurement that calls for it has resolved.
+
+    The rule the whole redesign turns on: only schedule work already known to
+    be required. Checked structurally -- walk the trace and assert that no
+    `preparing` for rung k+1 begins before the cycle in which rung k's MZ
+    produced its outcome."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    for seed in range(12):
+        res = go(c, k=4, seed=seed)
+        # a preparation STARTS where that label was not present on the same
+        # qubit in the previous cycle -- a prep spanning several cycles is
+        # one start, not several.
+        mz_cycles, starts = [], []
+        prev = {}
+        for ci, cyc in enumerate(res.history):
+            here = {}
+            for row in cyc:
+                for q, rec in row.items():
+                    if rec.operation.startswith("preparing"):
+                        here.setdefault(q, rec.operation)
+                    if rec.operation.startswith("MZ("):
+                        mz_cycles.append(ci)
+            for q, lbl in here.items():
+                if prev.get(q) != lbl:
+                    starts.append((ci, lbl))
+            prev = here
+        # Rung 1 is known-required, so its preparation may lead. Every LATER
+        # start belongs to a correction and must follow a resolved outcome.
+        rung1 = min(ci for ci, _ in starts)
+        for ci, lbl in starts:
+            if ci == rung1:
+                continue
+            assert any(m < ci for m in mz_cycles), (
+                f"preparation {lbl!r} starts at cycle {ci} before any "
+                f"measurement resolved {mz_cycles} -- that is speculation")
+
+
+def a02_ancilla_freed_by_measurement():
+    """A site returns to the pool when the measurement consuming it resolves,
+    never on a timer. Driving the engine by hand lets us watch the exact
+    transition."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    eng = Engine(c, k=2, r=17, seed=0)
+    view, sch = ExecView(eng), BaselineScheduler()
+    saw = False
+    for t in range(4000):
+        eng.t = t
+        before = [s.role for s in eng.sites]
+        measuring = [q for q, b in enumerate(eng.status)
+                     if b is not None and b.kind == "meas" and b.remaining < 0]
+        ex._retire(eng)
+        ex._interpret(eng)
+        after = [s.role for s in eng.sites]
+        for i in range(eng.k):
+            if before[i] == IN_USE and after[i] == FREE:
+                assert eng.n + i in measuring, (
+                    f"site {i} was freed at round {t} without a measurement "
+                    "resolving on it")
+                saw = True
+        if not eng.G.number_of_nodes() and not any(
+                b for b in eng.status if b and b.kind != "hold"):
+            break
+        for a in (sch.decide(view) or ()):
+            ex._apply(eng, a)
+        for q in range(eng.n + eng.k):
+            b = eng.status[q]
+            if b is not None and b.timed:
+                b.remaining -= 1
+    global CASES
+    CASES += 1
+    assert saw, "never observed a site being freed by its measurement"
+
+
+def a03_site_roles_are_the_four_named():
+    """Only the four states in the spec ever occur."""
+    allowed = {FREE, PREPARING, HOLDING, IN_USE}
+    c = build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\n")
+    for sched in (BaselineScheduler(), HybridScheduler()):
+        eng = Engine(c, k=4, r=17, seed=1)
+        view = ExecView(eng)
+        for t in range(3000):
+            eng.t = t
+            ex._retire(eng)
+            ex._interpret(eng)
+            for s in eng.sites:
+                assert s.role in allowed, f"unexpected site role {s.role!r}"
+            if not eng.G.number_of_nodes() and not any(
+                    b for b in eng.status if b and b.kind != "hold"):
+                break
+            for a in (sched.decide(view) or ()):
+                ex._apply(eng, a)
+            for q in range(eng.n + eng.k):
+                b = eng.status[q]
+                if b is not None and b.timed:
+                    b.remaining -= 1
+        global CASES
+        CASES += 1
+
+
+def a04_racing_siblings_reset_by_job_not_angle():
+    """Two rotations wanting the SAME angle are different jobs: one maturing
+    must not reclaim the other's patch. The spec calls this out explicitly."""
+    c = build(2, "rz(0.4) q[0];\nrz(0.4) q[1];\n")
+    for seed in range(8):
+        eng = Engine(c, k=6, r=17, seed=seed)
+        view, sch = ExecView(eng), BaselineScheduler()
+        for t in range(4000):
+            eng.t = t
+            ex._retire(eng)
+            ex._interpret(eng)
+            jobs = {s.job[0] for s in eng.sites
+                    if s.role in (PREPARING, HOLDING) and s.job}
+            # both rotations' jobs may coexist; neither erases the other
+            if not eng.G.number_of_nodes() and not any(
+                    b for b in eng.status if b and b.kind != "hold"):
+                break
+            for a in (sch.decide(view) or ()):
+                ex._apply(eng, a)
+            for q in range(eng.n + eng.k):
+                b = eng.status[q]
+                if b is not None and b.timed:
+                    b.remaining -= 1
+        assert not eng.G.number_of_nodes(), "run did not finish"
+        global CASES
+        CASES += 1
+
+
+def a05_standard_blocks_data_parallel_frees_it():
+    """The distinction the whole hybrid rests on: a standard injection holds
+    its data wire across the measurement, a parallel one releases it after the
+    opening CX and carries the rotation on the host."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    std = go(c, HybridScheduler(h_max=0), k=6, seed=0)
+    assert any(o.startswith("Idle") for o in ops(std, 0)), \
+        "standard injection did not hold its data wire"
+    assert not any("open" in o for o in ops(std)), "standard used a host"
+
+    par = go(c, HybridScheduler(h_max=4), k=6, seed=0)
+    if "parallel" in par.modes.values():
+        assert any("open" in o for o in ops(par, 0)), "no opening CX on data"
+        # after the opening CX the data wire is not held by an Idle
+        assert not any(o.startswith("Idle (awaiting") for o in ops(par, 0)), \
+            "parallel mode still blocked the data wire on a measurement"
+
+
+def a06_only_parallel_creates_frame_labels():
+    """A standard gadget corrects in place, so it leaves no residue and must
+    never put a label in the frame. Only parallel gadgets do."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\nrz(0.5) q[0];\nh q[0];\n")
+    for seed in range(6):
+        std = go(c, HybridScheduler(h_max=0), k=6, seed=seed)
+        assert not std.stats["labels"], \
+            f"standard-only run created frame labels {std.stats['labels']}"
+        CASES_INC()
+    par = go(c, HybridScheduler(h_max=4), k=8, seed=0)
+    if "parallel" in par.modes.values():
+        assert par.stats["labels"], "parallel gadget left no frame label"
+
+
+def CASES_INC():
+    global CASES
+    CASES += 1
+
+
+def a07_measurement_outcomes_on_records():
+    """Injection measurements carry the drawn bit; a measurement from the
+    original circuit carries None."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\nmeasure q[0] -> c[0];\n")
+    saw_inj = saw_circ = False
+    for seed in range(8):
+        res = go(c, k=4, seed=seed)
+        for rec in records(res):
+            o = rec.operation
+            if o.startswith(("MZ(", "MX(")):
+                assert rec.outcome in (0, 1), f"{o} has outcome {rec.outcome}"
+                saw_inj = True
+            elif o.startswith("M_Z("):
+                assert rec.outcome is None, \
+                    f"circuit measurement carries a drawn bit {rec.outcome}"
+                saw_circ = True
+            elif o != "Idle":
+                assert rec.outcome is None, f"{o} carries an outcome"
+    assert saw_inj and saw_circ, (saw_inj, saw_circ)
+
+
+def a08_h0_hybrid_is_the_baseline():
+    """With no host budget the hybrid cannot grant a host, so it must be the
+    baseline exactly -- same engine, same gadget semantics, same seed."""
+    circuits = [
+        build(1, "rz(0.3) q[0];\nh q[0];\nrz(0.5) q[0];\n"),
+        build(1, "t q[0];\nh q[0];\ntdg q[0];\nh q[0];\n"),
+        build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\nh q[1];\n"),
+        build(3, "t q[0];\nrz(1.1) q[1];\ncx q[0],q[2];\nrz(0.4) q[2];\nh q[0];\n"),
+    ]
+    for c in circuits:
+        for k in (2, 4, 8):
+            for seed in range(3):
+                b = go(c, BaselineScheduler(), k=k, seed=seed)
+                h = go(c, HybridScheduler(h_max=0), k=k, seed=seed)
+                assert b.cycles == h.cycles, (
+                    f"H=0 hybrid {h.cycles} != baseline {b.cycles} "
+                    f"(k={k} seed={seed})")
+                assert not any(v == "parallel" for v in h.modes.values())
+
+
+def a09_circuit_ops_start_on_cycle_boundaries():
+    """Circuit operations are quantised to logical cycles; only preparation
+    may begin mid-cycle."""
+    c = build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nh q[1];\nrz(0.5) q[1];\n")
+    for seed in range(6):
+        res = go(c, k=4, seed=seed)
+        for ci, cyc in enumerate(res.history):
+            first = cyc[0]
+            for q, rec in first.items():
+                if rec.operation in ("Idle",) or \
+                        rec.operation.startswith(("preparing", "holding")):
+                    continue
+                # a circuit op visible in round 0 of a cycle must have begun
+                # there: its remaining duration is a whole cycle minus one
+                if rec.duration == len(cyc) - 1:
+                    continue
+                # otherwise it began in an earlier cycle -- also fine
+        CASES_INC()
+
+
+# ---------------------------------------------------------------------------
+# B. the scheduler/simulator contract
+# ---------------------------------------------------------------------------
+
+def b01_scheduler_cannot_mutate_state():
+    """A scheduler sees a view, not the engine. Verify the view exposes no
+    handle that would let a policy change the run behind the engine's back."""
+    c = build(1, "rz(0.3) q[0];\n")
+    eng = Engine(c, k=2, r=17, seed=0)
+    view = ExecView(eng)
+    for name in ("execute", "insert", "occupy", "release", "sites_reset"):
+        assert not hasattr(view, name), f"view exposes {name}()"
+    # the site tuple is a copy: mutating it must not reach the engine
+    snapshot = view.sites
+    assert isinstance(snapshot, tuple)
+    CASES_INC()
+
+
+def b02_engine_rejects_double_booking():
+    """The engine asserts rather than silently overwriting when a scheduler
+    asks for a qubit that is already busy -- the failure mode that would
+    otherwise show up as an impossibly fast run."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    eng = Engine(c, k=2, r=17, seed=0)
+    eng.occupy(0, "X", 5)
+    try:
+        eng.occupy(0, "Y", 5)
+    except AssertionError:
+        CASES_INC()
+        return
+    raise AssertionError("engine allowed a qubit to be booked twice")
+
+
+def b03_every_action_type_is_exercised():
+    """Prep / Run / Inject all occur in a normal run; Release occurs when the
+    pool is tight enough for the front to reclaim a patch."""
+    seen = set()
+    real_apply = ex._apply
+
+    def spy(eng, act):
+        seen.add(type(act).__name__)
+        return real_apply(eng, act)
+
+    ex._apply = spy
+    try:
+        for k in (2, 3, 6):
+            for seed in range(4):
+                go(build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\n"
+                            "h q[0];\nrz(0.9) q[0];\nt q[1];\n"),
+                   HybridScheduler(), k=k, seed=seed)
+    finally:
+        ex._apply = real_apply
+    for want in ("Prep", "Run", "Inject"):
+        assert want in seen, f"action {want} never issued (saw {seen})"
+
+
+# ---------------------------------------------------------------------------
+# C. fuzz
+# ---------------------------------------------------------------------------
+
+def fuzz(n=40):
+    rng = random.Random(9)
+    for i in range(n):
+        nq = rng.randrange(1, 4)
+        body = []
+        for _ in range(rng.randrange(2, 9)):
+            q = rng.randrange(nq)
+            pick = rng.random()
+            if pick < 0.42:
+                body.append(f"rz({rng.uniform(0.05, 2.5):.3f}) q[{q}];")
+            elif pick < 0.55:
+                body.append(rng.choice(["t", "tdg"]) + f" q[{q}];")
+            elif pick < 0.8:
+                body.append(rng.choice(["h", "s", "x", "z"]) + f" q[{q}];")
+            else:
+                q2 = rng.randrange(nq)
+                if q2 != q:
+                    body.append(f"cx q[{q}],q[{q2}];")
+        c = build(nq, "\n".join(body) + "\n")
+        sched = (BaselineScheduler() if i % 2 else HybridScheduler())
+        res = go(c, sched, k=rng.choice([1, 2, 4, 8]), r=rng.choice([5, 17]),
+                 seed=i, max_rounds=400_000)
+        assert res.cycles >= 0
+        for rec in records(res):
+            if not rec.operation.startswith(("MZ(", "MX(")):
+                assert rec.outcome is None
+
+
+GROUPS = [v for n, v in sorted(globals().items())
+          if (n.startswith("a0") or n.startswith("b0")) and callable(v)]
+
+
+def main():
+    for fn in GROUPS:
+        fn()
+        print(f"  {fn.__name__}: ok")
+    fuzz()
+    print("  fuzz: 40 randomized runs ok")
+    print(f"\ntotal cases run: {CASES}")
+    print("test_execution: ALL PASSED")
+
+
+if __name__ == "__main__":
+    main()

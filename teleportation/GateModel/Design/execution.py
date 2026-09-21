@@ -1,0 +1,938 @@
+#!/usr/bin/env python3
+"""The execution engine: one clock, one status list, one mutable DAG.
+
+This is the *simulator* half of the scheduler/simulator split. It owns all
+mutable state and is the only thing allowed to change it; a scheduler sees a
+read-only view and answers one question per round -- "what may start now?".
+The engine then applies exactly those actions and nothing else.
+
+    scheduler :  (DAG, status, ancillas, frame)  ->  [Action]      pure
+    engine    :  applies actions, advances the clock, draws outcomes
+
+Three ideas carry the whole model.
+
+**Work is only scheduled once it is known to be needed.** A rotation's first
+resource state is required the moment the gate exists, so it is prepared
+ahead. A *correction's* state is not: whether rung k+1 happens at all depends
+on rung k's measurement outcome, so nothing is prepared for it until that
+outcome is in. There is no speculation. The cost is that the full preparation
+latency lands on the critical path of every correction; the benefit is that
+the pool is never occupied by states that turn out to be unnecessary.
+
+**An ancilla's life is ended by a measurement, not by a timer.** A site goes
+`preparing` -> `holding` -> `in_use` -> `free`, and the step back to `free`
+happens when the measurement that consumed it *resolves*, never when some
+duration expires. Racing siblings are the one exception: when one site wins,
+the others are reset immediately, because their state is no longer wanted.
+Sites are keyed by ``(node, rung)`` rather than by angle -- two rotations
+needing the same angle are two different jobs, and finishing one must not
+reclaim the other's state.
+
+**A gadget is expanded into the DAG, not simulated beside it.** When the
+scheduler picks a mode for a rotation, the engine replaces that node with the
+operations the mode actually performs -- for standard injection
+``CX(data, resource)``, ``MZ(resource)``, ``Idle(data)``. Those are ordinary
+DAG nodes from then on. If the outcome calls for a correction, an ``Rz(2t)``
+node is inserted and the ``Idle`` is released; if not, the ``Idle`` is simply
+released. So "waiting for a measurement outcome" is a real dependency in the
+graph rather than a special case in the loop.
+
+The `Idle` placed on a data wire during its own measurement is the mechanism
+behind frame stalls: it has no duration and is cleared by hand, only once the
+outcome is known *and* every frame label the branch depends on has a value.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import random
+from collections import namedtuple
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from teleportation.dag import GateDAG, GateNode                     # noqa: E402
+from teleportation.GateModel.Design.angles import (                 # noqa: E402
+    CLIFFORD_ATOL, classify_rotation, is_clifford_angle, needs_magic,
+    tlike_parts)
+from teleportation.GateModel.Design.frame_state import FrameState   # noqa: E402
+from teleportation.GateModel.Design.Gate_tracking import compile_frames  # noqa: E402
+from teleportation.GateModel.Design.rz_factory import RzFactoryModel     # noqa: E402
+from teleportation.GateModel.Design.simulation import (             # noqa: E402
+    Record, IDLE, clifford_residual)
+
+# ---------------------------------------------------------------------------
+# what a scheduler may ask for
+# ---------------------------------------------------------------------------
+
+#: start preparing a resource state for ``job`` on ancilla ``site``.
+#: May be issued on any syndrome round -- preparation is the one thing not
+#: quantised to logical cycles.
+Prep = namedtuple("Prep", "site theta job")
+
+#: execute a ready DAG node whose qubits are all free. Cycle boundaries only.
+Run = namedtuple("Run", "node")
+
+#: expand rotation ``node`` into the operations of ``mode``, consuming the
+#: held state on ``site`` (and binding ``host`` for the parallel mode).
+#: Cycle boundaries only.
+Inject = namedtuple("Inject", "node mode site host")
+
+#: abandon a site's state and return it to the pool (racing losers).
+Release = namedtuple("Release", "site")
+
+
+# ---------------------------------------------------------------------------
+# status list
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Busy:
+    """One entry of the status list: what a qubit is doing, and for how long.
+
+    ``remaining`` counts syndrome rounds left *after* the current one. ``None``
+    means the operation has no scheduled end and is cleared by hand -- a held
+    resource state waiting to be consumed, a host between rungs, or a data
+    wire stalled on a frame.
+    """
+    op: str
+    remaining: Optional[int]
+    kind: str = "gate"          # gate | prep | hold | meas | idle | wait
+    node: Optional[int] = None  # DAG node, when the op came from the graph
+    meas: Optional[int] = None  # measurement id, for meas ops
+    owner: Optional[int] = None  # gadget this op belongs to, for measurements
+    start: int = 0
+
+    @property
+    def timed(self):
+        return self.remaining is not None
+
+
+FREE, PREPARING, HOLDING, IN_USE = "free", "preparing", "holding", "in_use"
+
+
+@dataclass
+class Site:
+    """An ancilla patch. `job` is (node, rung) -- never an angle, so two
+    rotations wanting the same angle stay distinguishable."""
+    role: str = FREE
+    theta: Optional[float] = None
+    job: Optional[tuple] = None
+
+    def reset(self):
+        self.role, self.theta, self.job = FREE, None, None
+
+
+# ---------------------------------------------------------------------------
+# the read-only view handed to a scheduler
+# ---------------------------------------------------------------------------
+
+class ExecView:
+    """Everything a scheduler may look at, and nothing it may change.
+
+    Deliberately a thin wrapper rather than the engine itself: a scheduler
+    that cannot reach the DAG or the status list cannot quietly mutate them,
+    so every change to the run is attributable to an Action it returned.
+    """
+
+    def __init__(self, eng):
+        self._e = eng
+
+    # -- clock --------------------------------------------------------------
+    @property
+    def t(self):                 return self._e.t
+    @property
+    def r(self):                 return self._e.r
+    @property
+    def boundary(self):
+        """True on a logical-cycle boundary, where circuit ops may start."""
+        return self._e.t % self._e.r == 0
+    @property
+    def cycle(self):             return self._e.t // self._e.r
+
+    # -- sizes --------------------------------------------------------------
+    @property
+    def n(self):                 return self._e.n
+    @property
+    def k(self):                 return self._e.k
+    def aq(self, i):             return self._e.n + i
+
+    # -- graph --------------------------------------------------------------
+    @property
+    def dag(self):               return self._e.G
+    def ready(self):             return self._e.G.ready()
+    def op_of(self, j):          return self._e.G.nodes[j]["op"]
+
+    # -- qubits -------------------------------------------------------------
+    def busy(self, q):           return not self._available(q)
+    def status(self, q):         return self._e.status[q]
+
+    def _available(self, q):
+        """Free, or holding something this qubit's own next operation will
+        consume. A `hold` is a matured state waiting to be used and a `wait`
+        is a host between rungs -- both are handed straight to the next
+        operation on that wire. An `idle` is NOT available: it is a data wire
+        stalled on an outcome, and nothing may jump that queue."""
+        b = self._e.status[q]
+        return b is None or b.kind in ("hold", "wait")
+
+    def free_qubits(self, qs):   return all(self._available(q) for q in qs)
+
+    # -- ancillas -----------------------------------------------------------
+    @property
+    def sites(self):             return tuple(self._e.sites)
+    def free_sites(self):
+        return [i for i, s in enumerate(self._e.sites) if s.role == FREE]
+    def sites_for(self, job):
+        return [i for i, s in enumerate(self._e.sites)
+                if s.job == job and s.role in (PREPARING, HOLDING)]
+    def holding_for(self, job):
+        return [i for i, s in enumerate(self._e.sites)
+                if s.job == job and s.role == HOLDING]
+
+    # -- rotations ----------------------------------------------------------
+    @property
+    def gadgets(self):           return self._e.gad
+    def pending_rotations(self):
+        """Ready DAG nodes that still need a mode decision."""
+        return [j for j in self._e.G.ready()
+                if j in self._e.gad and self._e.gad[j]["phase"] == "pending"]
+
+    # -- frame --------------------------------------------------------------
+    def crit(self, j):
+        """The criterion set that actually applies, given the modes chosen so
+        far: a predecessor that ran in STANDARD mode corrected in place and
+        left no residue, so its label cannot gate anything."""
+        return self._e.effective_crit(j)
+    def frame_known(self, j):
+        return self._e.frame.known(self.crit(j))
+
+    # -- factory ------------------------------------------------------------
+    def expected_prep_rounds(self, theta):
+        return self._e.fac.expected_prepare_rounds(theta)
+
+
+# ---------------------------------------------------------------------------
+# result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ExecResult:
+    history: list
+    n: int
+    k: int
+    r: int
+    cycles: int
+    total_rounds: int
+    modes: dict
+    stats: dict
+
+
+# ---------------------------------------------------------------------------
+# the engine
+# ---------------------------------------------------------------------------
+
+class Engine:
+    """Owns the DAG, the status list, the ancillas and the frame."""
+
+    def __init__(self, circuit, k, r, d_factory=17, p=1e-3, seed=0,
+                 clifford_atol=CLIFFORD_ATOL):
+        tmpl = GateDAG(circuit)
+        self.G = tmpl.instance()
+        self.n = 1 + max((q for nd in tmpl.nodes for q in nd.qubits),
+                         default=-1)
+        self.k, self.r, self.atol = k, r, clifford_atol
+        self.fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
+        self.coin = random.Random(seed ^ 0xBA5E11E)
+        self.frame = FrameState(lambda: 0 if self.coin.random() < 0.5 else 1)
+
+        # compile-time frame annotation (criterion sets, labels, t-like parts)
+        comp = compile_frames(tmpl, clifford_atol)
+        self.ann = comp.annotations
+
+        self.t = 0
+        self.status = [None] * (self.n + k)
+        self.sites = [Site() for _ in range(k)]
+        self.segments = []                   # (start, end, qubit, op, meas)
+        self.meas_out = {}
+        self._mid = itertools.count()
+        self.parallel_labels = set()         # labels that will actually exist
+        self.modes = {}
+        self.stats = dict(std_rungs=0, par_rungs=0, preps=0, corrections=0,
+                          frame_stall_rounds=0, data_block_rounds=0,
+                          state_wait_rounds=0, racing_resets=0, par_grants=0)
+
+        # one runtime record per magic-consuming rotation
+        self.gad = {}
+        for j, a in self.ann.items():
+            self.gad[j] = {
+                "phase": "pending", "mode": None, "rung": 1,
+                "kind": a.kind, "theta": self._base_theta(a),
+                "cliff_k": getattr(a, "cliff_k", 0),
+                "benign": getattr(a, "benign", 0),
+                "crit": set(a.crit), "label": a.label,
+                "host": None, "site": None, "idle_node": None,
+                "meas": None, "bit": None, "data": a.qubit,
+            }
+
+    # -- helpers ------------------------------------------------------------
+    @staticmethod
+    def _base_theta(a):
+        return a.theta if a.kind == "general" else a.sign * math.pi / 4
+
+    def aq(self, i):
+        return self.n + i
+
+    def rung_theta(self, g, rung=None):
+        return g["theta"] * (2 ** ((g["rung"] if rung is None else rung) - 1))
+
+    def effective_crit(self, j):
+        """Only labels of gadgets that actually ran in parallel mode exist.
+
+        A standard gadget corrects in place, so it leaves no Pauli residue and
+        its compile-time label is never realised. Filtering here is what keeps
+        the runtime from stalling on a label that will never arrive.
+        """
+        return {m for m in self.gad[j]["crit"] if m in self.parallel_labels}
+
+    def new_meas(self, value=None):
+        m = next(self._mid)
+        self.meas_out[m] = value
+        return m
+
+    # -- status list --------------------------------------------------------
+    def occupy(self, q, op, remaining, kind="gate", node=None, meas=None,
+               owner=None):
+        assert self.status[q] is None, \
+            f"qubit {q} already busy with {self.status[q].op!r} at round {self.t}"
+        self.status[q] = Busy(op, remaining, kind, node, meas, owner, self.t)
+
+    def release(self, q):
+        """Take a qubit out of the status list and log what it was doing."""
+        b = self.status[q]
+        if b is None:
+            return None
+        if self.t > b.start:
+            self.segments.append((b.start, self.t, q, b.op, b.meas))
+        self.status[q] = None
+        return b
+
+
+# ---------------------------------------------------------------------------
+# gadget expansion: turning a rotation node into the ops its mode performs
+# ---------------------------------------------------------------------------
+
+def _node(name, qubits, theta=None):
+    return GateNode(name, tuple(qubits), theta)
+
+
+class Gadgets:
+    """DAG surgery for the two injection modes.
+
+    Kept apart from the clock so the graph rewriting can be read (and tested)
+    on its own. Every method returns the node ids it created, which the engine
+    stores on the gadget record so later steps can find them again.
+    """
+
+    @staticmethod
+    def expand_standard(eng, j, site):
+        """rz(theta) on q  ->  CX(q, a) ; MZ(a) ; Idle(q)
+
+        The data wire is held across both cycles: it is entangled with the
+        resource until the measurement resolves, and a bad outcome owes a
+        correction on that same wire. The Idle is what holds it, and it is
+        also where a frame stall lands.
+        """
+        G, g = eng.G, eng.gad[j]
+        q, a = g["data"], eng.aq(site)
+        succ = list(G.successors(j))
+        G.execute(j)
+        cx = G.insert(_node("cx_inj", (q, a)), parents=(), block=succ)
+        mz = G.insert(_node("mz_inj", (a,)), parents=[cx], block=[])
+        idle = G.insert(_node("idle", (q,)), parents=[cx], block=succ)
+        g.update(mode="standard", site=site, cx_node=cx, mz_node=mz,
+                 idle_node=idle, phase="running")
+        eng.modes[j] = "standard"
+        return cx, mz, idle
+
+    @staticmethod
+    def expand_parallel(eng, j, site, host):
+        """rz(theta) on q  ->  CX(q, h) ;  then the ladder lives on h.
+
+        The data wire's successors wait only for the opening CX: after it the
+        wire carries a Pauli residue, which is tracked in the frame rather
+        than waited on. That release is the entire point of the mode, and it
+        is why only this mode creates a frame label.
+        """
+        G, g = eng.G, eng.gad[j]
+        q, h, a = g["data"], eng.aq(host), eng.aq(site)
+        succ = list(G.successors(j))
+        G.execute(j)
+        cx0 = G.insert(_node("cx_open", (q, h)), parents=(), block=succ)
+        cxr = G.insert(_node("cx_rung", (h, a)), parents=[cx0], block=[])
+        mz = G.insert(_node("mz_inj", (a,)), parents=[cxr], block=[])
+        g.update(mode="parallel", site=site, host=host, cx_node=cx0,
+                 rung_node=cxr, mz_node=mz, idle_node=None, phase="running")
+        eng.modes[j] = "parallel"
+        if g["label"] is not None:
+            eng.parallel_labels.add(g["label"])
+        return cx0, cxr, mz
+
+    @staticmethod
+    def next_rung(eng, j, site):
+        """Another ladder rung for a parallel gadget, on its existing host."""
+        G, g = eng.G, eng.gad[j]
+        h, a = eng.aq(g["host"]), eng.aq(site)
+        cxr = G.insert(_node("cx_rung", (h, a)), parents=(), block=[])
+        mz = G.insert(_node("mz_inj", (a,)), parents=[cxr], block=[])
+        g.update(site=site, rung_node=cxr, mz_node=mz)
+        return cxr, mz
+
+    @staticmethod
+    def correction(eng, j, theta):
+        """Insert the Rz(2^k theta) the failed rung owes, on the data wire,
+        and let go of the Idle that was holding it."""
+        G, g = eng.G, eng.gad[j]
+        idle = g["idle_node"]
+        succ = list(G.successors(idle)) if idle is not None else []
+        if idle is not None:
+            if idle in G.front:
+                G.execute(idle)
+            else:
+                G.remove_node(idle)
+                G.front.update(c for c in succ if G.in_degree(c) == 0)
+            g["idle_node"] = None
+        node = G.insert(_node("rz", (g["data"],), theta), parents=(),
+                        block=succ)
+        return node
+
+    @staticmethod
+    def drop_idle(eng, j):
+        """Release the data wire with no correction owed."""
+        G, g = eng.G, eng.gad[j]
+        idle = g["idle_node"]
+        if idle is None:
+            return
+        if idle in G.front:
+            G.execute(idle)
+        else:
+            succ = list(G.successors(idle))
+            G.remove_node(idle)
+            G.front.update(c for c in succ if G.in_degree(c) == 0)
+        g["idle_node"] = None
+
+    @staticmethod
+    def close_host(eng, j):
+        """Fold the host back: MX(host) is the gadget's frame label M_i."""
+        G, g = eng.G, eng.gad[j]
+        return G.insert(_node("mx_fold", (eng.aq(g["host"]),)),
+                        parents=(), block=[])
+
+
+# ---------------------------------------------------------------------------
+# the clock
+# ---------------------------------------------------------------------------
+
+def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
+        max_rounds=4_000_000, clifford_atol=CLIFFORD_ATOL):
+    """Execute `circuit` under `scheduler`. Returns an ExecResult.
+
+    One round of the loop, in order:
+
+      1. retire operations whose time ran out, drawing any outcome they
+         produce and freeing the ancillas they consumed;
+      2. re-examine every gadget stalled on a frame, since step 1 may have
+         supplied the label it was missing;
+      3. ask the scheduler what may start, and start exactly that;
+      4. tick every timed operation down by one round.
+
+    Steps 1 and 2 are the engine's alone -- a scheduler never learns an
+    outcome, it only sees the state that outcome produced.
+    """
+    eng = Engine(circuit, k, r, d_factory, p, seed, clifford_atol)
+    view = ExecView(eng)
+    G = eng.G
+
+    for t in range(max_rounds):
+        eng.t = t
+
+        # ---- 1. retirements ------------------------------------------------
+        _retire(eng)
+
+        # ---- 2. stalled gadgets ---------------------------------------------
+        _interpret(eng)
+
+        # Done when there is no work left and nothing is running. Sites still
+        # holding a state do NOT keep the run alive -- a state prepared for a
+        # correction that never happened is simply unused.
+        if not G.number_of_nodes() and \
+                all(g["phase"] in ("done", "closing") for g in eng.gad.values()) \
+                and not any(b is not None and b.kind not in ("hold",)
+                            for b in eng.status):
+            break
+
+        # ---- 3. scheduling ---------------------------------------------------
+        for act in scheduler.decide(view) or ():
+            _apply(eng, act)
+
+        # ---- 4. tick ----------------------------------------------------------
+        for q in range(eng.n + eng.k):
+            b = eng.status[q]
+            if b is not None and b.timed:
+                b.remaining -= 1
+    else:
+        raise RuntimeError(
+            f"runaway execution at round {max_rounds}: "
+            f"{G.number_of_nodes()} nodes left, "
+            f"{sum(1 for s in eng.status if s)} qubits busy")
+
+    return _finish(eng)
+
+
+def _retire(eng):
+    """Complete every operation whose remaining time has gone negative."""
+    done_nodes = set()
+    for q in range(eng.n + eng.k):
+        b = eng.status[q]
+        if b is None or not b.timed or b.remaining >= 0:
+            continue
+        kind = b.kind
+        if kind == "prep":
+            _prep_done(eng, q, b)
+        elif kind == "meas":
+            _meas_done(eng, q, b)
+        else:                                   # ordinary DAG operation
+            eng.release(q)
+            if b.node is not None and b.node not in done_nodes:
+                done_nodes.add(b.node)
+                if b.node in eng.G:
+                    eng.G.execute(b.node)
+                _gate_done(eng, b.node)
+
+
+def _prep_done(eng, q, b):
+    """A resource state matured: the site holds it, and its racing siblings
+    are reset at once -- their copies are no longer wanted."""
+    i = q - eng.n
+    site = eng.sites[i]
+    eng.release(q)
+    site.role = HOLDING
+    eng.occupy(q, f"holding Rz({site.theta:.3f})", None, kind="hold")
+    for m, other in enumerate(eng.sites):
+        if m != i and other.job == site.job and other.role in (PREPARING, HOLDING):
+            eng.release(eng.aq(m))
+            other.reset()
+            eng.stats["racing_resets"] += 1
+
+
+def _gate_done(eng, node):
+    """Hooks for the gadget operations; plain circuit gates need nothing."""
+    for j, g in eng.gad.items():
+        if g.get("cx_node") == node and g["mode"] == "parallel":
+            # the opening CX has run: the DATA WIRE IS FREE from here, and
+            # the host now carries the rotation. Mark the host waiting.
+            h = eng.aq(g["host"])
+            if eng.status[h] is None:
+                eng.occupy(h, "waiting resource state", None, kind="wait")
+            return
+        if g.get("rung_node") == node and g["mode"] == "parallel":
+            # coupling done; the host waits out the resource measurement
+            h = eng.aq(g["host"])
+            if eng.status[h] is None:
+                eng.occupy(h, "waiting MZ(resource)", None, kind="wait")
+            return
+        if g.get("cx_node") == node and g["mode"] == "standard":
+            # the data wire is held by its Idle until the outcome is in
+            q = g["data"]
+            if eng.status[q] is None:
+                eng.occupy(q, "Idle (awaiting MZ)", None, kind="idle")
+            return
+
+
+def _meas_done(eng, q, b):
+    """A measurement resolved. Draw its bit, attach it to the record, free
+    the ancilla it consumed, and hand the gadget to interpretation."""
+    bit = eng.frame.sample()
+    eng.meas_out[b.meas] = bit
+    eng.release(q)
+    if b.node is not None and b.node in eng.G:
+        eng.G.execute(b.node)
+    i = q - eng.n
+    if 0 <= i < eng.k:
+        eng.sites[i].reset()
+
+    owner = b.owner
+    g = eng.gad.get(owner)
+    if g is None:
+        return
+    if b.op.startswith("MX"):
+        # fold-back: this IS the gadget's frame label M_i
+        eng.frame.resolve(g["label"], bit, eng.t)
+        eng.frame.record(eng.t, owner, "foldback", bit, (), True, f"M={bit}")
+        if g["host"] is not None:
+            eng.sites[g["host"]].reset()
+            eng.release(eng.aq(g["host"]))
+        g["phase"] = "done"
+    else:
+        g["bit"] = bit
+        g["phase"] = "await"
+
+
+def _interpret(eng):
+    """Decide the branch for every gadget whose outcome is in and whose frame
+    is finally readable. A gadget that cannot read its frame stays stalled --
+    that is the whole frame gate, and it is a consequence of missing
+    information rather than a policy."""
+    for j, g in list(eng.gad.items()):
+        if g["phase"] != "await":
+            continue
+        crit = eng.effective_crit(j)
+        if not eng.frame.known(crit):
+            eng.stats["frame_stall_rounds"] += 1
+            continue
+        bit = g["bit"]
+        if g["kind"] == "tlike":
+            good = eng.frame.benign(bit, crit, g["benign"])
+        else:
+            good = eng.frame.succeeds(bit, crit)
+        eng.frame.record(eng.t, j, "tlike" if g["kind"] == "tlike" else "rung",
+                         bit, crit, True, "benign" if good else "correction")
+        g["phase"] = "running"
+        (_good if good else _bad)(eng, j, g)
+
+
+def _free_wire(eng, g):
+    """Let go of the wire the gadget was holding while it waited.
+
+    Dropping the Idle *node* is not enough: the wire also holds a status
+    entry, and leaving that behind blocks the qubit forever (it deadlocked
+    the first run of this engine). Node and entry are released together,
+    here and nowhere else.
+    """
+    q = g["data"] if g["mode"] == "standard" else eng.aq(g["host"])
+    b = eng.status[q]
+    if b is not None and b.kind in ("idle", "wait"):
+        eng.release(q)
+
+
+def _good(eng, j, g):
+    """The rung landed on the benign outcome: finish the gadget."""
+    if g["kind"] == "tlike" and g["cliff_k"] in (1, 3):
+        _insert_clifford(eng, j, g, {1: "s", 3: "sdg"}[g["cliff_k"]])
+        return
+    _close(eng, j, g)
+
+
+def _bad(eng, j, g):
+    """The rung failed: it owes Rz(2^k theta), or a Clifford if that angle is
+    one. For t-like the owed repair is always a Clifford."""
+    eng.stats["corrections"] += 1
+    if g["kind"] == "tlike":
+        op = "s" if g["theta"] >= 0 else "sdg"
+        extra = {1: "s", 3: "sdg"}.get(g["cliff_k"])
+        _insert_clifford(eng, j, g, op, extra)
+        return
+    g["rung"] += 1
+    theta = eng.rung_theta(g)
+    if is_clifford_angle(theta, eng.atol):
+        res = clifford_residual(theta)
+        if res is None:                       # I or Z: a frame update, free
+            _close(eng, j, g)
+        else:
+            _insert_clifford(eng, j, g, res.lower())
+        return
+    if g["mode"] == "standard":
+        # the correction is simply another rotation on the data wire, which
+        # re-enters the pipeline as an ordinary pending gadget. It carries the
+        # parent's criterion (same wire, same axis) but no label of its own:
+        # a standard gadget corrects in place and leaves no residue.
+        node = Gadgets.correction(eng, j, theta)
+        _free_wire(eng, g)
+        eng.gad[node] = dict(g, phase="pending", rung=1, theta=theta,
+                             site=None, host=None, idle_node=None,
+                             cx_node=None, mz_node=None, label=None,
+                             kind="general", cliff_k=0, bit=None)
+        g["phase"] = "done"
+    else:
+        # the ladder continues on the same host; it needs a fresh state.
+        # The host keeps its wait entry -- it is still bound to this gadget.
+        g["phase"] = "need_state"
+
+
+def _insert_clifford(eng, j, g, op, extra=None):
+    """Put an owed Clifford on the data wire (standard) or the host
+    (parallel), releasing whatever was holding that wire."""
+    G = eng.G
+    if g["mode"] == "standard":
+        idle = g["idle_node"]
+        succ = list(G.successors(idle)) if idle is not None else []
+        Gadgets.drop_idle(eng, j)
+        _free_wire(eng, g)
+        node = G.insert(_node(op, (g["data"],)), parents=(), block=succ)
+        g["tail_node"] = node
+        g["phase"] = "closing"
+    else:
+        node = G.insert(_node(op, (eng.aq(g["host"]),)), parents=(), block=[])
+        g["tail_node"] = node
+        g["phase"] = "closing"
+    if extra:
+        G.insert(_node(extra, (g["data"] if g["mode"] == "standard"
+                               else eng.aq(g["host"]),)),
+                 parents=[node], block=[])
+
+
+def _close(eng, j, g):
+    """Finish a gadget: a standard one just lets go of its data wire; a
+    parallel one must still fold its host back with MX."""
+    if g["mode"] == "standard":
+        Gadgets.drop_idle(eng, j)
+        _free_wire(eng, g)
+        g["phase"] = "done"
+    else:
+        # the host is not free yet -- it still owes its fold-back MX, which
+        # is what produces this gadget's frame label.
+        node = Gadgets.close_host(eng, j)
+        g["mx_node"] = node
+        g["phase"] = "folding"
+
+
+# ---------------------------------------------------------------------------
+# applying scheduler actions
+# ---------------------------------------------------------------------------
+
+def _apply(eng, act):
+    if isinstance(act, Prep):
+        _do_prep(eng, act)
+    elif isinstance(act, Run):
+        _do_run(eng, act)
+    elif isinstance(act, Inject):
+        _do_inject(eng, act)
+    elif isinstance(act, Release):
+        i = act.site
+        eng.release(eng.aq(i))
+        eng.sites[i].reset()
+    else:
+        raise TypeError(f"unknown action {act!r}")
+
+
+def _do_prep(eng, act):
+    site = eng.sites[act.site]
+    assert site.role == FREE, f"site {act.site} is {site.role}"
+    trace = eng.fac.sample_prepare_trace(act.theta)
+    rounds = max(1, trace.total_rounds)
+    site.role, site.theta, site.job = PREPARING, act.theta, act.job
+    eng.occupy(eng.aq(act.site), f"preparing Rz({act.theta:.3f})",
+               rounds - 1, kind="prep")
+    eng.stats["preps"] += 1
+
+
+def _do_run(eng, act):
+    """Start a ready DAG operation. One logical cycle, every qubit it acts on
+    occupied for the whole of it."""
+    G, j = eng.G, act.node
+    op = G.nodes[j]["op"]
+    qs = op.qubits
+    # hand over anything this wire was holding for exactly this moment: a
+    # matured resource state, or a host waiting between rungs.
+    for q in qs:
+        b = eng.status[q]
+        if b is not None and b.kind in ("hold", "wait"):
+            eng.release(q)
+            i = q - eng.n
+            if 0 <= i < eng.k and eng.sites[i].role == HOLDING:
+                eng.sites[i].role = IN_USE
+    assert all(eng.status[q] is None for q in qs), \
+        f"scheduler started {op.name} on a busy qubit " \
+        f"({[(q, eng.status[q]) for q in qs if eng.status[q]]})"
+    meas = None
+    kind = "gate"
+    owner = None
+    if op.name in ("mz_inj", "mx_fold"):
+        kind, meas = "meas", eng.new_meas()
+        owner = _owner_of(eng, j)
+    label = _label_for(eng, op, j)
+    for q in qs:
+        last = q == qs[-1]
+        eng.occupy(q, label, eng.r - 1, kind=kind if last else "gate",
+                   node=j, meas=meas if last else None,
+                   owner=owner if last else None)
+    if op.name == "mz_inj":
+        eng.stats["std_rungs" if eng.gad[owner]["mode"] == "standard"
+                  else "par_rungs"] += 1
+
+
+def _owner_of(eng, node):
+    for j, g in eng.gad.items():
+        if g.get("mz_node") == node or g.get("mx_node") == node:
+            return j
+    return None
+
+
+def _label_for(eng, op, j):
+    q = op.qubits
+    if op.name == "cx_inj":
+        return f"CX({q[0]},{q[1]})"
+    if op.name == "cx_open":
+        return f"CX({q[0]},{q[1]}) open"
+    if op.name == "cx_rung":
+        return f"CX({q[0]},{q[1]}) rung"
+    if op.name == "mz_inj":
+        return f"MZ({q[0]})"
+    if op.name == "mx_fold":
+        return f"MX({q[0]})"
+    if op.name == "idle":
+        return "Idle"
+    if op.name == "rz":
+        return f"Rz({op.theta:.3f})"
+    return f"{op.name.upper()}({','.join(map(str, q))})"
+
+
+def _do_inject(eng, act):
+    g = eng.gad[act.node]
+    site = eng.sites[act.site]
+    assert site.role == HOLDING, f"injecting from a {site.role} site"
+    if act.mode == "rung":
+        # a parallel ladder continuing on the host it already owns: only the
+        # rung ops are added, the host and the data wire are untouched.
+        assert g["mode"] == "parallel" and g["phase"] == "need_state"
+        Gadgets.next_rung(eng, act.node, act.site)
+        g["phase"] = "running"
+        return
+    site.role = IN_USE
+    eng.release(eng.aq(act.site))               # drop the 'holding' entry
+    if act.mode == "parallel":
+        host = eng.sites[act.host]
+        assert host.role == FREE, f"host site is {host.role}"
+        host.role, host.job = IN_USE, (act.node, "host")
+        Gadgets.expand_parallel(eng, act.node, act.site, act.host)
+        eng.stats["par_grants"] += 1
+    else:
+        Gadgets.expand_standard(eng, act.node, act.site)
+
+
+def _finish(eng):
+    """Render the per-round history from the segment log."""
+    for q in range(eng.n + eng.k):
+        if eng.status[q] is not None:
+            eng.release(q)
+    end = max((s[1] for s in eng.segments), default=0)
+    cycles = math.ceil(end / eng.r) if end else 0
+    by_q = [[] for _ in range(eng.n + eng.k)]
+    for s0, s1, q, op, mid in eng.segments:
+        by_q[q].append((s0, s1, op, mid))
+    for lst in by_q:
+        lst.sort()
+    ptr = [0] * (eng.n + eng.k)
+    history = []
+    for c in range(cycles):
+        cyc = []
+        for rr in range(eng.r):
+            tt = c * eng.r + rr
+            row = {}
+            for q in range(eng.n + eng.k):
+                while ptr[q] < len(by_q[q]) and by_q[q][ptr[q]][1] <= tt:
+                    ptr[q] += 1
+                if ptr[q] < len(by_q[q]) and by_q[q][ptr[q]][0] <= tt:
+                    s0, s1, op, mid = by_q[q][ptr[q]]
+                    row[q] = Record(op, s1 - 1 - tt, None,
+                                    eng.meas_out.get(mid) if mid is not None
+                                    else None)
+                else:
+                    row[q] = IDLE
+            cyc.append(row)
+        history.append(cyc)
+    eng.stats["bits"] = eng.frame.log
+    eng.stats["labels"] = dict(eng.frame.value)
+    return ExecResult(history, eng.n, eng.k, eng.r, cycles, end,
+                      dict(eng.modes), eng.stats)
+
+
+# ---------------------------------------------------------------------------
+# preparation policy, shared by both schedulers
+# ---------------------------------------------------------------------------
+
+def demand(view):
+    """Every rotation whose current rung still lacks a resource state.
+
+    Returned most urgent first: rotations the DAG can start RIGHT NOW come
+    before ones still behind a dependency. That order is not cosmetic. A state
+    prepared for a rotation buried in the graph occupies its patch until that
+    rotation becomes reachable, and with a small pool a couple of such
+    commitments can hold every patch while the front starves -- a true
+    deadlock, not just a slowdown. Serving reachable work first makes that
+    impossible.
+
+    Each entry is ``(ready, node, rung, theta, job)``. `job` is (node, rung),
+    never an angle: two rotations wanting the same angle are separate jobs and
+    must not be confused when one of them finishes.
+    """
+    front = set(view.dag.front)
+    out = []
+    for j, g in view.gadgets.items():
+        ph = g["phase"]
+        if ph not in ("pending", "need_state"):
+            continue
+        if ph == "pending" and j not in view.dag:
+            continue
+        # a `pending` rotation is startable once the graph frees it; a
+        # `need_state` one is a ladder already in flight, so always startable
+        ready = (ph == "need_state") or (j in front)
+        theta = g["theta"] * (2 ** (g["rung"] - 1))
+        out.append((ready, j, g["rung"], theta, (j, g["rung"])))
+    out.sort(key=lambda e: (not e[0], e[1]))
+    return out
+
+
+def plan_preparation(view, free, race=True):
+    """Turn demand into Prep/Release actions. Preparation is the one thing
+    not quantised to logical cycles, so this may act on any round.
+
+    Two guards keep the pool out of trouble:
+
+      * lookahead is rationed -- a rotation that is not yet reachable may only
+        take a patch once every reachable one has been served, so speculation
+        about *position* never starves the front;
+      * if reachable work is still unserved and no patch is free, a patch
+        held for unreachable work is handed back. Its state is discarded, but
+        an unused state costs far less than a stalled front.
+    """
+    acts = []
+    dem = demand(view)
+    unmet_ready = [e for e in dem if e[0] and not view.sites_for(e[4])]
+
+    # reclaim a patch held for work that cannot start, if the front needs one
+    if unmet_ready and not free:
+        for i, s in enumerate(view.sites):
+            if s.role != HOLDING or s.job is None:
+                continue
+            owner = s.job[0]
+            g = view.gadgets.get(owner)
+            if g is None or (g["phase"] == "pending"
+                             and owner not in view.dag.front):
+                acts.append(Release(i))
+                free.append(i)
+                break
+
+    for ready, j, rung, theta, job in dem:                 # one copy each
+        if not free:
+            break
+        if not ready and unmet_ready:
+            continue                       # the front comes first
+        if view.sites_for(job):
+            continue
+        acts.append(Prep(free.pop(0), theta, job))
+
+    if race:
+        for ready, j, rung, theta, job in dem:             # racing duplicates
+            if not free or not ready:
+                break
+            cap = max(1, int(view.expected_prep_rounds(theta) / view.r))
+            have = len(view.sites_for(job))
+            while free and 0 < have < cap:
+                acts.append(Prep(free.pop(0), theta, job))
+                have += 1
+    return acts
