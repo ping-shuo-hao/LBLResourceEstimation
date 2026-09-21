@@ -20,9 +20,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-import teleportation.GateModel.research.hybrid_simulation as hs      # noqa: E402
-from teleportation.GateModel.research.hybrid_planner import Plan     # noqa: E402
-from teleportation.GateModel.rz_factory import PrepareTrace          # noqa: E402
+import teleportation.GateModel.Design.hybrid_simulation as hs      # noqa: E402
+from teleportation.GateModel.Design.hybrid_planner import Plan     # noqa: E402
+from teleportation.GateModel.Design.rz_factory import PrepareTrace          # noqa: E402
 
 HDR = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[%d];\n'
 
@@ -121,7 +121,7 @@ def anc_first(res, prefix):
 def plan_all_parallel(circ, k):
     import teleportation.dag as dg
     dag = dg.GateDAG(circ)
-    from teleportation.GateModel.Gate_tracking import compile_frames
+    from teleportation.GateModel.Design.Gate_tracking import compile_frames
     comp = compile_frames(dag)
     p = Plan(h_max=k, g_reserve=0)
     for j, a in comp.annotations.items():

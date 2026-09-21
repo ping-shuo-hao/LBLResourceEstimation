@@ -30,11 +30,11 @@ def run(args):
     proto, name, k, seed = args
     path = str(BASE / f"{name}.qasm")
     if proto == "baseline":
-        from teleportation.GateModel.baseline_simulation import simulate
+        from teleportation.GateModel.Design.baseline_simulation import simulate
         res = simulate(path, k=k, r=R, seed=seed)
         stats = {}
     elif proto == "pure":
-        from teleportation.GateModel.simulation import simulate
+        from teleportation.GateModel.Design.simulation import simulate
         try:
             res = simulate(path, k=k, r=R, seed=seed)
             stats = {}
@@ -42,7 +42,7 @@ def run(args):
             return {"proto": proto, "circuit": name, "k": k, "seed": seed,
                     "cycles": None}
     else:
-        from teleportation.GateModel.research.hybrid_simulation import simulate
+        from teleportation.GateModel.Design.hybrid_simulation import simulate
         res = simulate(path, k=k, r=R, seed=seed)
         stats = res.stats
     return {"proto": proto, "circuit": name, "k": k, "seed": seed,

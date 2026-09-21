@@ -414,7 +414,7 @@ to the d=17 case? **Yes — it is essentially d-INDEPENDENT.**
 (Even d is not a valid surface-code distance; 9 substituted for the
 user's "8", matching RESCQ's own seq 3 2 11 sweep.)
 
-Setup (`research/sweep_distance.py`, 720 runs): r = d and d_factory = d
+Setup (`Experiments/sweep_distance.py`, 720 runs): r = d and d_factory = d
 (RESCQ convention: one lattice-surgery cycle = d syndrome rounds),
 k=100, p=1e-3, 8 circuits x 5 seeds.
 

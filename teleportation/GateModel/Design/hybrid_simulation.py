@@ -1,4 +1,4 @@
-"""Hybrid non-blocking + standard injection simulator (research).
+"""Hybrid non-blocking + standard injection simulator.
 
 Every general rotation has two execution MODES (MRCPSP framing):
   standard  rung = 2 cycles (CX+MZ) on data + a patch; data blocked
@@ -37,11 +37,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
-from teleportation.GateModel.Gate_tracking import compile_frames     # noqa: E402
-from teleportation.GateModel.rz_factory import RzFactoryModel        # noqa: E402
-from teleportation.GateModel.simulation import (                     # noqa: E402
+from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
+from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
+from teleportation.GateModel.Design.simulation import (                     # noqa: E402
     Record, IDLE, is_clifford_angle_sim, clifford_residual)
-from teleportation.GateModel.research.hybrid_planner import make_plan  # noqa: E402
+from teleportation.GateModel.Design.hybrid_planner import make_plan  # noqa: E402
 
 
 @dataclass
@@ -79,11 +79,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                          h_frac=h_frac, n_bar=None)
 
     asap = dag.level                        # cascade grouping (baseline rule)
-    from teleportation.GateModel.baseline_scheduling import alap_scores
+    from teleportation.GateModel.Design.baseline_scheduling import alap_scores
     alap = alap_scores(dag)
     if cascade == "balanced-large" and plan is not None and \
             plan.h_max >= 2 * max(1, plan.g_reserve):
-        from teleportation.GateModel.rz_layer_balance import balanced_layers
+        from teleportation.GateModel.Design.rz_layer_balance import balanced_layers
         _lay = balanced_layers(dag)
         asap = [0] * nnode
         for _l, _members in enumerate(_lay):

@@ -17,7 +17,7 @@ per gate). Hosts go to the rotations heading the longest remaining
 chains. Earlier score variants (Clifford-tail-first, slack, and a
 frame-coupling "dependents" penalty) and the profile-then-demote
 planner of Strategy 2 were evaluated and dropped as neutral-or-worse;
-see research/SUMMARY.md (recoverable from git history).
+see SUMMARY.md (recoverable from git history).
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.GateModel.rz_layer_balance import balanced_layers   # noqa: E402
+from teleportation.GateModel.Design.rz_layer_balance import balanced_layers   # noqa: E402
 
 
 @dataclass

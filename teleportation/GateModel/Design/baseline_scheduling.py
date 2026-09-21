@@ -20,10 +20,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
-from teleportation.GateModel.simulation import is_clifford_angle_sim  # noqa: E402
+from teleportation.GateModel.Design.simulation import is_clifford_angle_sim  # noqa: E402
 
 
 def alap_scores(dag: GateDAG) -> list[int]:
