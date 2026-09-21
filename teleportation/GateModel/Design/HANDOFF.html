@@ -299,11 +299,11 @@ footer {
   <h1>Hybrid Rz Injection</h1>
   <p class="standfirst">Per-rotation choice between standard injection and parallel (non-blocking)
   correction, so one scheduler matches the blocking baseline when ancillas are scarce and beats it
-  by 31% when they are not.</p>
+  by 30% when they are not.</p>
   <div class="facts">
     <span>gadget verified <b>exact state-vector</b></span>
     <span>scheduler <b>110/110 cases</b></span>
-    <span>mean gain at k=48 <b>31.1%</b></span>
+    <span>mean gain at k=48 <b>30.3%</b></span>
     <span>parity at k&le;3 <b>1.009&times;</b></span>
   </div>
 </header>
@@ -350,7 +350,13 @@ X-basis readout of the ancilla
 residue Z^M on the data                 ← Pauli frame, never physically applied</pre>
 
   <p>Because the residue is a <em class="term">Pauli</em>, it is absorbed into the software frame
-  rather than executed. Nothing on the data path ever waits for it.</p>
+  rather than executed, so the <strong>data path</strong> never waits for it. The <strong>host</strong>
+  is a different matter — see the criterion below.</p>
+  <p>The host is initialised in <code>|0⟩</code> and entangled by <code>CX(q → a)</code>. For a
+  successful ancilla-side rotation with X-readout outcome <code>m</code>:
+  <code>⟨m<sub>X</sub>|<sub>a</sub> Rz<sub>a</sub>(θ) CX<sub>(q→a)</sub>|0⟩<sub>a</sub> =
+  (1/√2) Z<sub>q</sub><sup>m</sup> Rz<sub>q</sub>(θ)</code> — the requested rotation with a Pauli
+  byproduct. The PBC construction below starts its ancilla in <code>|+⟩</code> instead.</p>
 
   <h3>PBC / lattice-surgery form</h3>
   <p>The same gadget in Pauli-based computation, where the circuit wants a rotation
@@ -448,13 +454,20 @@ residue Z^M on the data                 ← Pauli frame, never physically applie
   <p>The gadget's correctness is not assumed anywhere in this work. Three independent exact
   verifications back it:</p>
   <ul>
-    <li><strong>Frame-freeness (gate model).</strong> <code>tests/test_frame_free_injection.py</code>
-    enumerates every measurement branch by state-vector simulation. A second rotation can be opened
-    and fully executed while the first is entirely unresolved. Stronger still: a
-    <em class="term">non-commuting</em> data gate (H) mid-ladder is also harmless, because after the
-    CX the ladder acts on the parity partner — a phase applied to the ancilla lands retroactively at
-    entanglement time. The only genuine data-side frame wait is a t-like gadget's owed S correction,
-    confirmed by negative control.</li>
+    <li><strong>The data wire is released frame-free.</strong>
+    <code>tests/test_frame_free_injection.py</code> enumerates every measurement branch by
+    state-vector simulation. Successors — including a <em class="term">non-commuting</em> Clifford
+    such as H mid-ladder — execute without waiting, because after the CX the ladder acts on the
+    parity partner, so a phase applied to the ancilla lands retroactively at entanglement time.</li>
+    <li><strong>But interpretation is not frame-free.</strong>
+    <code>tests/test_frame_criterion.py</code>. For <code>Rz(θ) → H → Rz(φ)</code> with both gadgets
+    parallel, interpreting the second without knowing the first host's readout <code>m₁</code> gives
+    <code>V U† = Z^m₂ Rz(φ) X^m₁ Rz(−φ) = cos φ·X + sin φ·Y</code> on the <code>m₁ = 1</code>
+    branches — <strong>not a Pauli</strong>, so no frame update repairs it. The fix is the documented
+    criterion <code>s_k ⊕ parity(f_i) = 0</code>: H maps gadget 1's residue <code>Z → X</code>, which
+    anticommutes with gadget 2's axis <code>Z</code>, so <code>f₂ = {M₁}</code> and gadget 2's success
+    test flips with <code>M₁</code>. All four branches then verify exactly. <strong>The data wire is
+    free; the host must stay bound until its criterion labels resolve.</strong></li>
     <li><strong>PBC form.</strong> <code>PBC_test/task1_pbc_gadget.py</code> — 1392 branches, zero
     mismatches, plus three negative controls that each fail as they must.</li>
     <li><strong>RUS spec.</strong> Independently re-derived from the specification text and checked
@@ -623,9 +636,12 @@ else:                                          → WAIT, retry next boundary</pr
   data wire is released permanently; merges, retries and the fold-back readout run on the host.
   <span class="chip std">standard</span> — a two-cycle CX+M on the data wire, and every retry is
   another two cycles there.</p>
-  <p>Mixed-mode frame rule: a standard or t-like gadget's outcome interpretation waits only for labels
-  owned by <em class="term">parallel-mode</em> gadgets. Parallel ladders interpret immediately. At
-  H = 0 this rule vanishes identically, preserving baseline equivalence.</p>
+  <p>Frame rule (<code>frame_gate_parallel=True</code>, default): <strong>every</strong> gadget —
+  parallel included — defers interpreting a rung until every label in its criterion set
+  <code>f_i</code> is known. Only <em class="term">parallel-mode</em> owners can still be pending: a
+  standard-mode gadget holds its data wire for its whole ladder, so nothing can propagate its residue
+  onward before it resolves. The wait sits on the host, never on the data wire. At H = 0 the rule
+  vanishes identically, preserving baseline equivalence.</p>
 
   <h4>Why k-behaviour follows</h4>
   <div class="scroll"><table>
@@ -702,17 +718,17 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
     <tbody><tr>
       <td>hybrid ÷ baseline</td>
       <td class="num">0.942</td><td class="num">0.942</td><td class="num">0.940</td><td class="num">0.932</td>
-      <td class="num">0.921</td><td class="num">0.877</td><td class="num">0.822</td><td class="num">0.759</td>
-      <td class="num">0.719</td><td class="num">0.689</td>
+      <td class="num">0.921</td><td class="num">0.878</td><td class="num">0.821</td><td class="num">0.760</td>
+      <td class="num">0.723</td><td class="num">0.697</td>
     </tr></tbody>
   </table></div>
 
   <ul>
     <li><strong>Parity at small k</strong> — worst circuit at k ≤ 3 is <strong>1.009×</strong>; on
     generic-rz circuits the hybrid is seed-for-seed identical to the baseline (95% CI 1.000 ± 0.068).</li>
-    <li><strong>Monotone gains</strong> — 31.1% mean improvement at k = 48 (best circuits: qft_8
+    <li><strong>Monotone gains</strong> — 30.3% mean improvement at k = 48 (best circuits: qft_8
     45.3%, qaoa_16 42.4%; worst: vqe_two_local_16 14.6%).</li>
-    <li><strong>Beats both endpoints</strong> — mean hybrid ÷ pure-parallel at k ≥ 16 is 0.976, so the
+    <li><strong>Beats both endpoints</strong> — mean hybrid ÷ pure-parallel at k ≥ 16 is 0.980, so the
     mixed policy is not mere interpolation.</li>
     <li><strong>Code-distance independent</strong> — at k = 100 with r = d, the improvement is flat
     across d ∈ {3, 5, 7, 9, 11, 17}: 33/34/34/35/34/36%. The advantage is structural (2 data cycles vs
@@ -731,8 +747,11 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
     lower latency, and the cap <code>⌊E_prep/r⌋</code> evaluates to 1 at r = 17, switching racing off.
     Setting <code>race_ceil=True</code> recovers ~1% and halves the floor, at the cost of deviating
     from the stated cap rule.</p>
-    <p><strong>Instant coins.</strong> The production simulator resolves RUS coins at merge end;
-    full crit-set frame gating exists in the hybrid but is restricted to standard-on-parallel labels.</p>
+    <p><strong>The pure-parallel reference arm is still ungated.</strong> <code>simulation.py</code>
+    resolves coins instantly with no criterion set, so its numbers are optimistic. This biases the
+    hybrid-vs-pure comparison <em class="term">against</em> the hybrid, so "hybrid beats pure" is
+    conservative; hybrid-vs-baseline is unaffected, since the baseline needs no gating — it holds its
+    data wire structurally. Porting the gate into <code>simulation.py</code> is the top follow-up.</p>
   </div>
 </section>
 
@@ -771,7 +790,8 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
 
   <h4>Gadget verification and the PBC line</h4>
   <div class="files">
-    <div class="file"><span class="path">tests/test_frame_free_injection.py</span><span class="what">State-vector proof that circuit-Rz injection needs no frame knowledge; 5 groups including the H-mid-ladder result and the t-like negative control.</span></div>
+    <div class="file"><span class="path">tests/test_frame_free_injection.py</span><span class="what">State-vector proof that the data wire is released frame-free; 5 groups including the H-mid-ladder result and the t-like negative control.</span></div>
+    <div class="file"><span class="path">tests/test_frame_criterion.py</span><span class="what">The criterion set is required: the Rz→H→Rz counterexample reproduced, repaired by <code>s_k ⊕ parity(f_i)</code>, host init <code>|0⟩</code> checked, and the compile pass verified to compute the dependency. 5 groups.</span></div>
     <div class="file"><span class="path">tests/test_rz_factory.py</span><span class="what">11 groups incl. oracle comparison against the compiled RESCQ binary.</span></div>
     <div class="file"><span class="path">PBC_test/task1_pbc_gadget.py</span><span class="what">The gadget in PBC form + exhaustive verification (1392 branches).</span></div>
     <div class="file"><span class="path">PBC_test/PBC_tracking.py · PBC_TRACKING.md</span><span class="what">Symbolic Pauli-frame tracking for PBC — the PBC counterpart of Gate_tracking.</span></div>
@@ -799,7 +819,7 @@ HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
     exercised, so an untested branch fails the run.</li>
     <li><strong>Then compare against the baseline.</strong>
     <code>python teleportation/GateModel/Experiments/compare_hybrid.py</code> → must reproduce
-    <code>worst hybrid/baseline at k&lt;=3: 1.009</code> and a k = 48 mean of <code>0.689</code> before
+    <code>worst hybrid/baseline at k&lt;=3: 1.009</code> and a k = 48 mean of <code>0.697</code> before
     you trust any new number it prints.</li>
   </ol>
 

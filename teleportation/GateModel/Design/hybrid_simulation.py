@@ -61,7 +61,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              speculation=True, racing=True,
              tight_free_max=1, grant_min_free=2,
              dynamic_budget=False, cascade="balanced-large",
-             race_ceil=False, spec_depth=1):
+             race_ceil=False, spec_depth=1, frame_gate_parallel=True):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -276,8 +276,19 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             ph = g["phase"]
             if ph not in ("await_par", "await_std", "await_t"):
                 continue
-            if ph in ("await_std", "await_t") and not crit_ok(g, t):
+            # A gadget cannot tell success from failure until every label in
+            # its criterion set f_i is known: a pending residue that
+            # ANTICOMMUTES with this rotation's axis flips the success test
+            # (verified: tests/test_frame_criterion.py). Only parallel-mode
+            # owners can still be pending — a standard-mode owner holds its
+            # data patch, so its label always resolves before a successor on
+            # that wire can start.
+            gated = ("await_std", "await_t") if not frame_gate_parallel else \
+                    ("await_std", "await_t", "await_par")
+            if ph in gated and not crit_ok(g, t):
                 stats["frame_wait_rounds"] += r
+                stats["host_frame_wait"] = stats.get("host_frame_wait", 0) + (
+                    r if ph == "await_par" else 0)
                 continue
             good = g["coin_pending"]
             g["coin_pending"] = None
