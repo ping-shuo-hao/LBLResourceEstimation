@@ -673,16 +673,25 @@ def _insert_clifford(eng, j, g, op, extra=None):
         Gadgets.drop_idle(eng, j)
         _free_wire(eng, g)
         node = G.insert(_node(op, (g["data"],)), parents=(), block=succ)
+        if extra:
+            node = G.insert(_node(extra, (g["data"],)), parents=[node],
+                            block=succ)
         g["tail_node"] = node
         g["phase"] = "closing"
     else:
-        node = G.insert(_node(op, (eng.aq(g["host"]),)), parents=(), block=[])
+        h = eng.aq(g["host"])
+        node = G.insert(_node(op, (h,)), parents=(), block=[])
+        if extra:
+            node = G.insert(_node(extra, (h,)), parents=[node], block=[])
+        # The ladder is finished, but the host is NOT: it still owes its
+        # fold-back MX, and that measurement IS this gadget's frame label.
+        # Leaving it out strands the host and every successor waiting on the
+        # label -- which is exactly how this deadlocked qft_8, where small
+        # angles reach a Clifford rung often.
         g["tail_node"] = node
-        g["phase"] = "closing"
-    if extra:
-        G.insert(_node(extra, (g["data"] if g["mode"] == "standard"
-                               else eng.aq(g["host"]),)),
-                 parents=[node], block=[])
+        g["mx_node"] = G.insert(_node("mx_fold", (h,)), parents=[node],
+                                block=[])
+        g["phase"] = "folding"
 
 
 def _close(eng, j, g):
