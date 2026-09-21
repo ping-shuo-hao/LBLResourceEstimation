@@ -255,9 +255,18 @@ E_prep/r  logical cycles of patch time per state (≈2 at d=17, r=17)
 H = k − G
 ```
 
-Everything above the reserve may be bound as a host. When `k ≤ G` this gives **H = 0** and the
-scheduler is *exactly* the blocking baseline — verified seed-for-seed identical, not merely
-similar. That is the mechanism behind small-k parity.
+Everything above the reserve may be bound as a host. When `k ≤ G` this gives **H = 0**: no host is
+ever granted, every gadget takes the standard mode, and the scheduler degenerates to blocking
+injection. That is the mechanism behind small-k parity.
+
+Be precise about how far that goes. H = 0 makes the hybrid *behave* like the baseline but does not
+make it *be* the baseline — the two keep their own admission ordering, so when several rotations
+are ready they can pick different ones first and drift apart legitimately. Exact agreement is
+therefore asserted only on strictly sequential circuits, where the schedule has no freedom and any
+difference in cycles must come from the gadget semantics (s21). An earlier draft claimed the two
+were "verified seed-for-seed identical"; that held while both arms shared one RNG stream and
+stopped holding once each began sampling explicit measurement bits, since they now draw a different
+number of bits in a different order.
 
 **3 · Priority score**
 
