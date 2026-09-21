@@ -1,0 +1,848 @@
+<title>Hybrid Rz Injection</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+
+<style>
+:root {
+  --paper:   #f1f4f6;
+  --panel:   #e7ecf0;
+  --ink:     #0d1218;
+  --muted:   #57626e;
+  --rule:    #ccd4dc;
+  --flow:    #0d6f78;   /* PARALLEL mode — data qubit released */
+  --hold:    #9c5218;   /* STANDARD mode — data qubit blocked */
+  --flow-bg: #0d6f7818;
+  --hold-bg: #9c521818;
+  --measure: 68ch;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper:   #0d1218;
+    --panel:   #151d26;
+    --ink:     #e6ecf2;
+    --muted:   #8b97a4;
+    --rule:    #232d38;
+    --flow:    #49bcc6;
+    --hold:    #e09a4e;
+    --flow-bg: #49bcc622;
+    --hold-bg: #e09a4e22;
+  }
+}
+:root[data-theme="dark"] {
+  --paper:   #0d1218;
+  --panel:   #151d26;
+  --ink:     #e6ecf2;
+  --muted:   #8b97a4;
+  --rule:    #232d38;
+  --flow:    #49bcc6;
+  --hold:    #e09a4e;
+  --flow-bg: #49bcc622;
+  --hold-bg: #e09a4e22;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Source Serif 4", Georgia, serif;
+  font-size: 17.5px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 28px 120px;
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 56px;
+  align-items: start;
+}
+@media (max-width: 1000px) {
+  .wrap { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  nav.rail { position: static; margin: 0 0 40px; }
+}
+
+/* ---- masthead ---- */
+header.top {
+  grid-column: 1 / -1;
+  border-bottom: 2px solid var(--ink);
+  padding: 54px 0 22px;
+  margin-bottom: 44px;
+}
+.eyebrow {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 16px;
+}
+h1 {
+  font-family: Archivo, system-ui, sans-serif;
+  font-weight: 700;
+  font-size: clamp(2.3rem, 5.2vw, 3.5rem);
+  line-height: 1.02;
+  letter-spacing: -0.028em;
+  margin: 0 0 14px;
+  text-wrap: balance;
+}
+.standfirst {
+  font-size: 1.16rem;
+  color: var(--muted);
+  max-width: 60ch;
+  margin: 0 0 26px;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 42px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.facts b { color: var(--ink); font-weight: 500; }
+
+/* ---- rail ---- */
+nav.rail {
+  position: sticky;
+  top: 32px;
+  font-family: Archivo, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+}
+nav.rail ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+nav.rail a {
+  color: var(--muted);
+  text-decoration: none;
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 6px;
+}
+nav.rail a:hover, nav.rail a:focus-visible { color: var(--flow); }
+nav.rail .n {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  padding-top: 1px;
+}
+
+/* ---- prose ---- */
+main { min-width: 0; }
+section { margin: 0 0 72px; scroll-margin-top: 24px; }
+h2 {
+  font-family: Archivo, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 1.62rem;
+  letter-spacing: -0.018em;
+  line-height: 1.16;
+  margin: 0 0 6px;
+  text-wrap: balance;
+}
+h2 .n {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-right: 12px;
+  font-weight: 400;
+}
+h3 {
+  font-family: Archivo, system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 1.06rem;
+  letter-spacing: -0.008em;
+  margin: 38px 0 4px;
+}
+h4 {
+  font-family: "JetBrains Mono", monospace;
+  font-weight: 500;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 28px 0 6px;
+}
+p, li { max-width: var(--measure); }
+p { margin: 0 0 15px; }
+ul, ol.body { padding-left: 21px; margin: 0 0 15px; }
+li { margin: 0 0 7px; }
+a { color: var(--flow); text-underline-offset: 2px; }
+strong { font-weight: 600; }
+em.term { font-style: normal; font-weight: 600; }
+code, .mono {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.855em;
+  font-variant-ligatures: none;
+}
+p code, li code, td code {
+  background: var(--panel);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+hr.soft { border: 0; border-top: 1px solid var(--rule); margin: 34px 0; }
+
+.lede {
+  font-size: 1.06rem;
+  color: var(--muted);
+  max-width: 62ch;
+  margin: 0 0 26px;
+}
+
+/* mode chips — the semantic encoding used throughout */
+.chip {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.chip.par { color: var(--flow); background: var(--flow-bg); border: 1px solid var(--flow); }
+.chip.std { color: var(--hold); background: var(--hold-bg); border: 1px solid var(--hold); }
+
+/* ---- blocks ---- */
+pre {
+  background: var(--panel);
+  border-left: 2px solid var(--rule);
+  padding: 15px 18px;
+  overflow-x: auto;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12.6px;
+  line-height: 1.62;
+  margin: 0 0 18px;
+}
+.scroll { overflow-x: auto; margin: 0 0 18px; }
+table {
+  border-collapse: collapse;
+  font-family: Archivo, system-ui, sans-serif;
+  font-size: 13.4px;
+  min-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  text-align: left;
+  padding: 8px 15px 8px 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+th {
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom-color: var(--ink);
+  white-space: nowrap;
+}
+td.num, th.num { text-align: right; padding-right: 22px; }
+td.mono { font-family: "JetBrains Mono", monospace; font-size: 12.4px; }
+
+figure { margin: 26px 0 30px; }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption {
+  font-size: 13.4px;
+  color: var(--muted);
+  margin-top: 12px;
+  max-width: 64ch;
+  font-family: Archivo, system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+.callout {
+  border-left: 2px solid var(--flow);
+  background: var(--flow-bg);
+  padding: 14px 18px;
+  margin: 0 0 18px;
+}
+.callout.warn { border-left-color: var(--hold); background: var(--hold-bg); }
+.callout p:last-child { margin-bottom: 0; }
+.callout h4 { margin-top: 0; color: var(--ink); }
+
+/* file map */
+.files { display: grid; gap: 0; margin: 0 0 8px; }
+.file {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 18px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rule);
+  align-items: baseline;
+}
+@media (max-width: 720px) { .file { grid-template-columns: 1fr; gap: 2px; } }
+.file .path {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12.3px;
+  color: var(--ink);
+  word-break: break-word;
+}
+.file .what { font-size: 14.6px; color: var(--muted); max-width: none; }
+
+footer {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--rule);
+  padding-top: 20px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+:focus-visible { outline: 2px solid var(--flow); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+
+<header class="top">
+  <p class="eyebrow">Handoff · gate-model Rz execution · 2026-09-21</p>
+  <h1>Hybrid Rz Injection</h1>
+  <p class="standfirst">Per-rotation choice between standard injection and parallel (non-blocking)
+  correction, so one scheduler matches the blocking baseline when ancillas are scarce and beats it
+  by 31% when they are not.</p>
+  <div class="facts">
+    <span>gadget verified <b>exact state-vector</b></span>
+    <span>scheduler <b>110/110 cases</b></span>
+    <span>mean gain at k=48 <b>31.1%</b></span>
+    <span>parity at k&le;3 <b>1.009&times;</b></span>
+  </div>
+</header>
+
+<nav class="rail" aria-label="Contents">
+  <ol>
+    <li><a href="#idea"><span class="n">01</span><span>The parallel correction gadget</span></a></li>
+    <li><a href="#problem"><span class="n">02</span><span>The scheduling problem</span></a></li>
+    <li><a href="#algorithm"><span class="n">03</span><span>The algorithm</span></a></li>
+    <li><a href="#io"><span class="n">04</span><span>Inputs and outputs</span></a></li>
+    <li><a href="#results"><span class="n">05</span><span>Results</span></a></li>
+    <li><a href="#files"><span class="n">06</span><span>File map</span></a></li>
+    <li><a href="#continue"><span class="n">07</span><span>How to continue</span></a></li>
+  </ol>
+</nav>
+
+<main>
+
+<!-- ============================================================ 01 -->
+<section id="idea">
+  <h2><span class="n">01</span>The parallel correction gadget</h2>
+  <p class="lede">An arbitrary-angle rotation costs repeated attempts. The question is which qubit
+  pays for them.</p>
+
+  <p>A non-Clifford rotation <code>Rz(θ)</code> is executed by consuming a resource state
+  <code>|m<sub>θ</sub>⟩</code> and measuring. The measurement succeeds with probability ½; on failure
+  the residual rotation doubles to <code>Rz(2θ)</code> and the attempt repeats. This
+  repeat-until-success (RUS) ladder terminates when a doubled angle lands on a Clifford, and consumes
+  <strong>two resource states per rotation in expectation</strong>.</p>
+
+  <p>In <span class="chip std">standard</span> injection every rung of that ladder runs
+  <em class="term">on the data qubit itself</em>. The data wire is held for the whole cascade —
+  CX plus measurement per rung, and every retry is another full round trip. Downstream gates wait.</p>
+
+  <p>The <span class="chip par">parallel</span> gadget moves the cascade off the data wire. The data
+  qubit is entangled with an ancilla once; from that moment the ladder — every retry, every resource
+  state, the final readout — lives entirely on the ancilla. The data wire is released after a single
+  operation and its successors proceed immediately.</p>
+
+  <h3>Gate-model form</h3>
+  <pre>CX(data → ancilla)                  ← the only operation touching data
+RUS cascade of diagonal rotations on the ancilla
+X-basis readout of the ancilla
+residue Z^M on the data                 ← Pauli frame, never physically applied</pre>
+
+  <p>Because the residue is a <em class="term">Pauli</em>, it is absorbed into the software frame
+  rather than executed. Nothing on the data path ever waits for it.</p>
+
+  <h3>PBC / lattice-surgery form</h3>
+  <p>The same gadget in Pauli-based computation, where the circuit wants a rotation
+  <code>R<sub>P</sub>(θ)</code> about a possibly multi-qubit Pauli <code>P</code>:</p>
+  <pre>ancilla a prepared in |+⟩
+1. MERGE     measure the joint Pauli  P ⊗ Z_a     → bit b
+2. CASCADE   rotations about Z_a only, one per rung,
+             each injected from a magic state     → bits s_k
+3. SPLIT     measure X_a                          → bit m
+4. RESIDUE   P^M on the data, tracked in the frame</pre>
+
+  <p>This is the shape that matters for a 2D device. Under standard injection every rung is another
+  <em class="term">weight-|P|</em> rotation on the same data patches, so all of them stay blocked for
+  the whole cascade. Here only the merge touches the data patches, for one cycle; every rung after it
+  is a <em class="term">weight-1</em> rotation on the ancilla patch. The cascade occupies one bus
+  patch instead of <code>|P|</code> data patches.</p>
+
+  <h3>What the ladder costs, drawn</h3>
+
+  <figure>
+    <svg viewBox="0 0 880 372" role="img" aria-label="Timeline comparison: under standard injection a two-rung rotation blocks the data qubit for four logical cycles, delaying the successor gate; under parallel correction the data qubit is blocked for one cycle and the successor runs immediately while the ladder continues on a host ancilla.">
+      <defs>
+        <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+          <polygon points="0,1 8,4 0,7" fill="currentColor"/>
+        </marker>
+      </defs>
+
+      <!-- time axis -->
+      <g font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor" opacity="0.62">
+        <text x="96" y="22">cycle 0</text><text x="228" y="22">1</text><text x="348" y="22">2</text>
+        <text x="468" y="22">3</text><text x="588" y="22">4</text><text x="708" y="22">5</text>
+      </g>
+      <g stroke="currentColor" opacity="0.16" stroke-width="1">
+        <line x1="96"  y1="30" x2="96"  y2="352"/><line x1="216" y1="30" x2="216" y2="352"/>
+        <line x1="336" y1="30" x2="336" y2="352"/><line x1="456" y1="30" x2="456" y2="352"/>
+        <line x1="576" y1="30" x2="576" y2="352"/><line x1="696" y1="30" x2="696" y2="352"/>
+        <line x1="816" y1="30" x2="816" y2="352"/>
+      </g>
+
+      <!-- ===== STANDARD ===== -->
+      <text x="0" y="56" font-family="Archivo, sans-serif" font-size="13" font-weight="600" fill="var(--hold)">STANDARD</text>
+      <text x="0" y="86" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor" opacity="0.72">data q</text>
+      <rect x="96" y="70" width="240" height="26" rx="2" fill="var(--hold-bg)" stroke="var(--hold)"/>
+      <text x="216" y="87" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" fill="var(--hold)">rung 1 — CX + M</text>
+      <rect x="336" y="70" width="240" height="26" rx="2" fill="var(--hold-bg)" stroke="var(--hold)"/>
+      <text x="456" y="87" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" fill="var(--hold)">rung 2 — CX + M</text>
+      <rect x="576" y="70" width="120" height="26" rx="2" fill="none" stroke="currentColor" opacity="0.5" stroke-dasharray="3 3"/>
+      <text x="636" y="87" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" fill="currentColor" opacity="0.72">next gate</text>
+
+      <text x="0" y="122" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor" opacity="0.72">patch</text>
+      <rect x="96" y="106" width="240" height="20" rx="2" fill="none" stroke="currentColor" opacity="0.4"/>
+      <text x="216" y="120" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.62">state Rz(θ)</text>
+      <rect x="336" y="106" width="240" height="20" rx="2" fill="none" stroke="currentColor" opacity="0.4"/>
+      <text x="456" y="120" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.62">state Rz(2θ)</text>
+
+      <g stroke="var(--hold)" stroke-width="1.4" fill="none" marker-end="url(#ar)" color="var(--hold)">
+        <line x1="96" y1="146" x2="570" y2="146"/>
+      </g>
+      <text x="333" y="164" text-anchor="middle" font-family="Archivo, sans-serif" font-size="12" font-weight="600" fill="var(--hold)">data blocked 4 cycles</text>
+
+      <line x1="0" y1="190" x2="880" y2="190" stroke="currentColor" opacity="0.2"/>
+
+      <!-- ===== PARALLEL ===== -->
+      <text x="0" y="222" font-family="Archivo, sans-serif" font-size="13" font-weight="600" fill="var(--flow)">PARALLEL</text>
+      <text x="0" y="252" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor" opacity="0.72">data q</text>
+      <rect x="96" y="236" width="120" height="26" rx="2" fill="var(--flow-bg)" stroke="var(--flow)"/>
+      <text x="156" y="253" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" fill="var(--flow)">CX → host</text>
+      <rect x="216" y="236" width="120" height="26" rx="2" fill="none" stroke="currentColor" opacity="0.5" stroke-dasharray="3 3"/>
+      <text x="276" y="253" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" fill="currentColor" opacity="0.72">next gate</text>
+      <text x="348" y="253" font-family="Archivo, sans-serif" font-size="11.5" fill="currentColor" opacity="0.55">…successors continue</text>
+
+      <text x="0" y="288" font-family="JetBrains Mono, monospace" font-size="11" fill="currentColor" opacity="0.72">host a</text>
+      <rect x="96" y="272" width="120" height="24" rx="2" fill="var(--flow-bg)" stroke="var(--flow)"/>
+      <text x="156" y="288" text-anchor="middle" font-family="Archivo, sans-serif" font-size="10.5" fill="var(--flow)">CX</text>
+      <rect x="216" y="272" width="120" height="24" rx="2" fill="var(--flow-bg)" stroke="var(--flow)"/>
+      <text x="276" y="288" text-anchor="middle" font-family="Archivo, sans-serif" font-size="10.5" fill="var(--flow)">rung 1</text>
+      <rect x="336" y="272" width="120" height="24" rx="2" fill="var(--flow-bg)" stroke="var(--flow)"/>
+      <text x="396" y="288" text-anchor="middle" font-family="Archivo, sans-serif" font-size="10.5" fill="var(--flow)">rung 2</text>
+      <rect x="456" y="272" width="120" height="24" rx="2" fill="var(--flow-bg)" stroke="var(--flow)"/>
+      <text x="516" y="288" text-anchor="middle" font-family="Archivo, sans-serif" font-size="10.5" fill="var(--flow)">M<tspan baseline-shift="sub" font-size="8">X</tspan> readout</text>
+
+      <g stroke="var(--flow)" stroke-width="1.4" fill="none" marker-end="url(#ar)" color="var(--flow)">
+        <line x1="96" y1="320" x2="210" y2="320"/>
+      </g>
+      <text x="96" y="338" font-family="Archivo, sans-serif" font-size="12" font-weight="600" fill="var(--flow)">data blocked 1 cycle</text>
+      <text x="230" y="338" font-family="Archivo, sans-serif" font-size="12" fill="currentColor" opacity="0.62">— one ancilla held 4 cycles instead</text>
+    </svg>
+    <figcaption>The same two-rung rotation under both modes, on a shared logical-cycle axis. Standard
+    injection spends four data-qubit cycles and delays the successor gate; parallel correction spends
+    one, and pays for it by binding an ancilla as a <em class="term">host</em> for the ladder's whole
+    lifetime. That trade — data-wire time for ancilla occupancy — is the entire scheduling problem.</figcaption>
+  </figure>
+
+  <h3>What has been proved, and how</h3>
+  <p>The gadget's correctness is not assumed anywhere in this work. Three independent exact
+  verifications back it:</p>
+  <ul>
+    <li><strong>Frame-freeness (gate model).</strong> <code>tests/test_frame_free_injection.py</code>
+    enumerates every measurement branch by state-vector simulation. A second rotation can be opened
+    and fully executed while the first is entirely unresolved. Stronger still: a
+    <em class="term">non-commuting</em> data gate (H) mid-ladder is also harmless, because after the
+    CX the ladder acts on the parity partner — a phase applied to the ancilla lands retroactively at
+    entanglement time. The only genuine data-side frame wait is a t-like gadget's owed S correction,
+    confirmed by negative control.</li>
+    <li><strong>PBC form.</strong> <code>PBC_test/task1_pbc_gadget.py</code> — 1392 branches, zero
+    mismatches, plus three negative controls that each fail as they must.</li>
+    <li><strong>RUS spec.</strong> Independently re-derived from the specification text and checked
+    against 40 random Clifford+Rz circuits (820 branches) with exact byproduct modelling.</li>
+  </ul>
+  <p>The practical consequence used throughout the scheduler: <strong>correction latency is invisible
+  to the data critical path at any reaction time.</strong> Corrections are structurally ancilla-side.</p>
+</section>
+
+<!-- ============================================================ 02 -->
+<section id="problem">
+  <h2><span class="n">02</span>The scheduling problem</h2>
+  <p class="lede">Parallel correction is not free, and it is not always better. Below a threshold it
+  is strictly worse.</p>
+
+  <h3>The host tax</h3>
+  <p>An ancilla bound as a host is an ancilla not producing resource states. Resource states are
+  themselves expensive and stochastic — in this model a preparation averages
+  <strong>33.7 syndrome rounds ≈ 2 logical cycles</strong> at <code>d=17, p=10⁻³</code>, with a heavy
+  tail (p99 ≈ 4× the mean). When the ancilla pool is small, converting patches into hosts starves the
+  factory, which delays <em class="term">admissions</em>, which delays the data path — so the
+  supposedly non-blocking protocol loses on its own metric.</p>
+
+  <p>Measured on <code>vqe_two_local_8</code> at <code>r=17</code>, full makespan, pure protocols with
+  no hybridisation:</p>
+
+  <div class="scroll"><table>
+    <thead><tr>
+      <th>ancillas k</th><th class="num">2</th><th class="num">4</th><th class="num">8</th>
+      <th class="num">12</th><th class="num">24</th><th class="num">48</th>
+    </tr></thead>
+    <tbody>
+      <tr><td>pure parallel ÷ baseline</td>
+        <td class="num">1.76</td><td class="num">1.53</td><td class="num">1.20</td>
+        <td class="num">0.96</td><td class="num">0.94</td><td class="num">0.75</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>Pure parallel injection is <strong>76% slower</strong> than the blocking baseline at k=2 and only
+  crosses over around k=12. Any scheme that is "always parallel" is unusable in the ancilla-constrained
+  regime that motivates this work.</p>
+
+  <h3>The problem in one sentence</h3>
+  <div class="callout">
+    <h4>Setup</h4>
+    <p>Given a Clifford+Rz circuit, <code>k</code> fungible ancillas, and a stochastic resource-state
+    factory, decide <em class="term">per rotation</em> whether to execute it in standard or parallel
+    mode, and decide at every cycle boundary which resource state each free ancilla should produce —
+    minimising full makespan, with no knowledge of <code>k</code> baked into the policy.</p>
+  </div>
+
+  <p>The resource asymmetry is the crux, and it maps cleanly onto a known problem shape. Treat
+  ancillas as workers:</p>
+  <ul>
+    <li><span class="chip std">standard</span> — one worker, transiently. The data unit stalls while
+    corrections run, but the worker is released after each measurement regardless of outcome.</li>
+    <li><span class="chip par">parallel</span> — two workers. The data unit never stalls, but one
+    worker is <em class="term">held</em> until the whole ladder resolves.</li>
+  </ul>
+
+  <p>This is the <strong>multi-mode resource-constrained project scheduling problem</strong> (MRCPSP):
+  each activity has two modes with different resource-duration profiles, and the scheduler picks a
+  mode per activity. The standard heuristic families are two-phase (assign modes, then schedule),
+  priority-rule mode selection, and schedule-time mode reassignment. Adjacent literature: moldable-task
+  scheduling contributes the allotment-then-pack shape; flexible-server queueing contributes the
+  threshold policies for deciding when a versatile server should switch roles. A survey found
+  <strong>no prior work</strong> combining deadline-aware demand shaping, correction-priority policy,
+  a stochastic per-patch factory, and non-blocking corrections — every scheduler found blocks
+  data-side on RUS.</p>
+
+  <h3>The design idea</h3>
+  <p>The approach that survived 28 iterations is deliberately lopsided:</p>
+  <div class="callout">
+    <p><strong>Offline analysis supplies budgets and priorities. The runtime pool makes the mode
+    decision, at the moment each rotation is ready.</strong></p>
+  </div>
+  <p>This was not the first design. Two more sophisticated alternatives were built and measured, and
+  both were <em class="term">neutral</em>:</p>
+  <ul>
+    <li><strong>Profile-then-demote</strong> — simulate once with unlimited hosts, record true
+    host-occupancy intervals, demote max-slack rotations until the concurrency peak fits the budget.
+    Statistically indistinguishable from the runtime rule; every variant was worse in the transition
+    zone.</li>
+    <li><strong>Dynamic budget control</strong> — raise and lower the host budget at runtime from
+    starvation and idle signals. A wash (±0.004).</li>
+  </ul>
+  <p>Both fail for the same reason: the runtime fallback already performs demotion at the moment of
+  truth, with strictly better information — actual pool state, actual arrival order, actual stochastic
+  draws. Offline planning cannot know which rotations will be ready when.</p>
+</section>
+
+<!-- ============================================================ 03 -->
+<section id="algorithm">
+  <h2><span class="n">03</span>The algorithm</h2>
+  <p class="lede">One compile pass computing three numbers, and one decision rule evaluated per cycle
+  boundary.</p>
+
+  <h3>Offline phase — <code>hybrid_planner.make_plan</code></h3>
+
+  <h4>1 · Generation reserve G</h4>
+  <p>How many ancillas the factory needs to keep up, by Little's law — demand rate × service time:</p>
+  <pre>G = ceil( cap_bal × n̄ × E_prep / r )        clamped to [1, k]
+
+cap_bal   peak rotations per layer in the Rz-balanced layering
+n̄         expected states per rotation, from an exact per-angle census:
+          general angle → 2(1 − 2⁻ᵐ), m = doublings until Clifford
+          t-like        → exactly 1
+E_prep/r  logical cycles of patch time per state (≈2 at d=17, r=17)</pre>
+
+  <h4>2 · Host budget H</h4>
+  <pre>H = k − G</pre>
+  <p>Everything above the reserve may be bound as a host. When <code>k ≤ G</code> this gives
+  <strong>H = 0</strong> and the scheduler is <em class="term">exactly</em> the blocking baseline —
+  verified seed-for-seed identical, not merely similar. That is the mechanism behind small-k parity.</p>
+
+  <h4>3 · Priority score</h4>
+  <pre>score[j] = rem[j]      longest remaining path from j to a sink,
+                       charging r rounds per gate</pre>
+  <p>Hosts go to the rotations heading the longest remaining chains. Every general rotation is
+  <em class="term">marked eligible</em>; nothing is committed to a mode offline. Alternative scores
+  (Clifford-tail-first, slack, a frame-coupling penalty) were ablated and dropped as neutral or worse.</p>
+
+  <h3>Runtime phase — per cycle boundary</h3>
+
+  <h4>Step A · produce (which state gets which patch)</h4>
+  <p>A demand cascade over <em class="term">all</em> unfinished rotations, ordered — so lookahead is
+  unbounded in depth but strictly prioritised:</p>
+  <pre>key = (2·group + is_speculative, sub, node_id)
+
+group   rank of the rotation's layer among layers with pending work
+        (ASAP levels while H &lt; 2G; balanced layers once H ≥ 2G)
+sub     0 for corrections, 1 for rung-1 prefetch
+→ group 0 states → group 0 speculation → group 1 states → …</pre>
+  <p>Pass 1 gives one site per distinct (node, rung) job; pass 2 adds racing duplicates for in-flight
+  jobs, capped at <code>⌊E_prep(angle)/r⌋</code> copies. Speculation is <strong>depth 1</strong>: from
+  the moment rung <em>k</em> becomes current, rung <em>k+1</em>'s state is requested — so a correction
+  usually injects with zero state-wait. Depth 2 was tested and is worse (25% use probability starves
+  real demand).</p>
+
+  <h4>Step B · admit (which rotation gets which mode)</h4>
+  <p>A rotation is admissible when its DAG predecessors are done, its rung-1 state is held, and its
+  data qubit is free. Admissions <em class="term">execute</em> front-first; the score decides only who
+  wins a scarce host:</p>
+  <pre>if hosts_in_use &lt; H and free_sites ≥ 2:        → PARALLEL  (bind a host)
+      relaxed to free_sites ≥ 1 when no correction is starved
+elif free_sites ≤ 1:                           → STANDARD  (inject now)
+else:                                          → WAIT, retry next boundary</pre>
+
+  <div class="callout">
+    <h4>Reading the three branches</h4>
+    <p><strong>Standard needs no free site.</strong> The rotation already holds its state on a patch;
+    that patch becomes the injection partner. Only parallel needs an <em class="term">additional</em>
+    idle ancilla for the host. This is why <code>free_sites = 0</code> correctly routes to standard
+    rather than deadlocking — measured on <code>qft_8</code>, standard fired 23 times with exactly
+    zero free sites.</p>
+    <p><strong>Never convert the last spare patch into a host</strong> while a correction is starved:
+    that patch is the factory's throughput, and a new host would both consume it and create more
+    future demand. When nothing is starved the site is idle anyway, so the guard relaxes.</p>
+    <p><strong>Wait rather than fall back</strong> unless the pool is down to its last site. A
+    permanent demotion during transient host exhaustion is the mistake that cost 2–4% in early
+    iterations.</p>
+  </div>
+
+  <h4>Step C · execute</h4>
+  <p><span class="chip par">parallel</span> — <code>cx(q, host)</code> for one cycle, after which the
+  data wire is released permanently; merges, retries and the fold-back readout run on the host.
+  <span class="chip std">standard</span> — a two-cycle CX+M on the data wire, and every retry is
+  another two cycles there.</p>
+  <p>Mixed-mode frame rule: a standard or t-like gadget's outcome interpretation waits only for labels
+  owned by <em class="term">parallel-mode</em> gadgets. Parallel ladders interpret immediately. At
+  H = 0 this rule vanishes identically, preserving baseline equivalence.</p>
+
+  <h4>Why k-behaviour follows</h4>
+  <div class="scroll"><table>
+    <thead><tr><th>regime</th><th>mechanism</th><th>behaviour</th></tr></thead>
+    <tbody>
+      <tr><td>k small</td><td>G consumes the pool → H = 0 → no grants</td><td>identical to baseline</td></tr>
+      <tr><td>k mid</td><td>H caps concurrent hosts; pool self-regulates via waits and fallbacks</td><td>beats both pure protocols</td></tr>
+      <tr><td>k large</td><td>grants rarely fail; guard never binds</td><td>≈ pure parallel, slightly better</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ 04 -->
+<section id="io">
+  <h2><span class="n">04</span>Inputs and outputs</h2>
+
+  <h3>Planner</h3>
+  <pre>make_plan(dag, comp, k, r, expected_prep_rounds,
+          n_bar=None, h_frac=1.0) → Plan
+
+  dag                  GateDAG (commutation DAG of the circuit)
+  comp                 compile_frames(dag) annotations
+  k, r                 ancilla count; syndrome rounds per logical cycle
+  expected_prep_rounds factory mean, e.g. fac.expected_prepare_rounds(θ)
+  n_bar                None ⇒ exact per-angle census (default)
+
+Plan(h_max, g_reserve, marks, score, cap_bal)</pre>
+
+  <h3>Simulator</h3>
+  <pre>simulate(circuit, k, r,
+         d_factory=17, p=1e-3, seed=0, max_cycles=400_000,
+         plan=None,                 # None ⇒ built internally
+         speculation=True, racing=True,
+         tight_free_max=1,          # fall back only at ≤1 free site
+         grant_min_free=2,          # last-site guard
+         cascade="balanced-large",  # regime-switched grouping
+         h_frac=1.0, dynamic_budget=False,
+         race_ceil=False, spec_depth=1) → HybridResult
+
+  circuit   path to .qasm, QASM text, or a GateNode list
+  seed      drives BOTH factory draws and RUS coins (fully reproducible)
+
+HybridResult(history, n, k, r, cycles, total_rounds, modes, stats)</pre>
+
+  <h4>The history structure</h4>
+  <p><code>history[cycle][round][qubit] → Record(operation, duration, stage)</code>. Qubits
+  <code>0…n−1</code> are data, <code>n…n+k−1</code> are ancillas. <code>duration</code> counts rounds
+  remaining <em class="term">after</em> the current one; <code>stage</code> is 1 (factory racing) or 2
+  (expansion). Every qubit has an entry in every round. All three simulators — baseline, pure and
+  hybrid — return this identical format, so any analysis written for one works on all.</p>
+  <p>Operation labels: <code>H(2)</code>, <code>CX(1,3)</code>, <code>M_Z(0)</code>;
+  <code>Inject Rz(θ) CX(q,site)+MZ</code>; <code>Merge(host,patch) Rz(θ)</code>; <code>MX(host)</code>;
+  <code>preparing Rz(θ)</code> with a stage, optionally <code>(speculative)</code>;
+  <code>holding Rz(θ)</code>; <code>waiting Rz(θ) state</code>; <code>S(q)</code>/<code>SDG(q)</code>
+  for Clifford residues; <code>Idle</code>.</p>
+  <p><code>stats</code> carries the delay attribution: <code>par_grants</code>, <code>fallbacks</code>,
+  <code>host_waits</code>, <code>std_rungs</code>, <code>par_rungs</code>,
+  <code>frame_wait_rounds</code>, <code>state_wait_rounds</code>, <code>spec_discards</code>,
+  <code>h_max</code>, <code>g_reserve</code>.</p>
+</section>
+
+<!-- ============================================================ 05 -->
+<section id="results">
+  <h2><span class="n">05</span>Results</h2>
+  <p class="lede">12 MQT Clifford+Rz circuits × 13 pool sizes × 10 seeds, r = 17, full makespan
+  including ancilla tails.</p>
+
+  <div class="scroll"><table>
+    <thead><tr>
+      <th>k</th><th class="num">2</th><th class="num">3</th><th class="num">4</th><th class="num">6</th>
+      <th class="num">8</th><th class="num">12</th><th class="num">16</th><th class="num">24</th>
+      <th class="num">32</th><th class="num">48</th>
+    </tr></thead>
+    <tbody><tr>
+      <td>hybrid ÷ baseline</td>
+      <td class="num">0.942</td><td class="num">0.942</td><td class="num">0.940</td><td class="num">0.932</td>
+      <td class="num">0.921</td><td class="num">0.877</td><td class="num">0.822</td><td class="num">0.759</td>
+      <td class="num">0.719</td><td class="num">0.689</td>
+    </tr></tbody>
+  </table></div>
+
+  <ul>
+    <li><strong>Parity at small k</strong> — worst circuit at k ≤ 3 is <strong>1.009×</strong>; on
+    generic-rz circuits the hybrid is seed-for-seed identical to the baseline (95% CI 1.000 ± 0.068).</li>
+    <li><strong>Monotone gains</strong> — 31.1% mean improvement at k = 48 (best circuits: qft_8
+    45.3%, qaoa_16 42.4%; worst: vqe_two_local_16 14.6%).</li>
+    <li><strong>Beats both endpoints</strong> — mean hybrid ÷ pure-parallel at k ≥ 16 is 0.976, so the
+    mixed policy is not mere interpolation.</li>
+    <li><strong>Code-distance independent</strong> — at k = 100 with r = d, the improvement is flat
+    across d ∈ {3, 5, 7, 9, 11, 17}: 33/34/34/35/34/36%. The advantage is structural (2 data cycles vs
+    1 per rung), and both scale with r = d, so d cancels. Absolute time still scales with d.</li>
+  </ul>
+
+  <div class="callout warn">
+    <h4>Honest limits</h4>
+    <p><strong>Read scheduling claims off the generic-rz circuits.</strong> The adder family's flat
+    20–23% win is gadget-level (a 1-cycle t-like gadget versus the baseline's uniform 2-cycle injection),
+    not scheduling.</p>
+    <p><strong>A correction-latency floor remains.</strong> Waits per correction plateau near 3.6
+    rounds at k ≥ 24 rather than vanishing, because depth-1 speculation gives a lead of exactly one
+    rung duration (17–34 rounds) against E_prep = 33.7 — so 37–68% of speculative states are late by
+    construction. Adding patches cannot fix it: racing is the only mechanism converting patches into
+    lower latency, and the cap <code>⌊E_prep/r⌋</code> evaluates to 1 at r = 17, switching racing off.
+    Setting <code>race_ceil=True</code> recovers ~1% and halves the floor, at the cost of deviating
+    from the stated cap rule.</p>
+    <p><strong>Instant coins.</strong> The production simulator resolves RUS coins at merge end;
+    full crit-set frame gating exists in the hybrid but is restricted to standard-on-parallel labels.</p>
+  </div>
+</section>
+
+<!-- ============================================================ 06 -->
+<section id="files">
+  <h2><span class="n">06</span>File map</h2>
+  <p class="lede">Everything below is under <code>teleportation/</code>. The pipeline is in
+  <code>GateModel/Design/</code>; scripts that merely report on it are in
+  <code>GateModel/Experiments/</code>.</p>
+
+  <h4>The hybrid scheme</h4>
+  <div class="files">
+    <div class="file"><span class="path">GateModel/Design/hybrid_planner.py</span><span class="what">Offline phase: G, H, and the <code>rem</code> score. ~90 lines.</span></div>
+    <div class="file"><span class="path">GateModel/Design/hybrid_simulation.py</span><span class="what">The hybrid protocol: mode selection, schedule-time fallback, demand cascade, frame gating.</span></div>
+    <div class="file"><span class="path">GateModel/Design/test_hybrid.py</span><span class="what">Verification gate — 16 scripted branch scenarios (controlled coins and factory traces) + 90 fuzz runs = 110 cases. Run after <em>any</em> protocol edit.</span></div>
+    <div class="file"><span class="path">GateModel/Design/SUMMARY.md</span><span class="what">The 28-round research log: every strategy tried, what it measured, why it was kept or dropped.</span></div>
+  </div>
+
+  <h4>Shared pipeline it depends on</h4>
+  <div class="files">
+    <div class="file"><span class="path">GateModel/Design/Gate_tracking.py</span><span class="what">Compile pass: classifies rotations (general vs t-like), computes frame labels and crit sets.</span></div>
+    <div class="file"><span class="path">GateModel/Design/rz_factory.py</span><span class="what">Stochastic resource-state factory, ported from the RESCQ artifact and oracle-validated against its binary.</span></div>
+    <div class="file"><span class="path">GateModel/Design/rz_layer_balance.py</span><span class="what">Balanced layering — flattens the per-layer rotation profile; supplies <code>cap_bal</code>.</span></div>
+    <div class="file"><span class="path">GateModel/Design/simulation.py</span><span class="what">Pure non-blocking protocol, and the home of the shared <code>Record</code>/<code>SimResult</code> types.</span></div>
+    <div class="file"><span class="path">GateModel/Design/baseline_scheduling.py</span><span class="what">Baseline prep-scheduling policy (cascade + racing cap), reused by the hybrid.</span></div>
+    <div class="file"><span class="path">GateModel/Design/baseline_simulation.py</span><span class="what">The comparison baseline: standard blocking injection.</span></div>
+  </div>
+
+  <h4>Experiments</h4>
+  <div class="files">
+    <div class="file"><span class="path">GateModel/Experiments/compare_hybrid.py</span><span class="what">The headline sweep: hybrid vs baseline vs pure across circuits, k, seeds. Regression check — must print 1.009 and 0.689.</span></div>
+    <div class="file"><span class="path">GateModel/Experiments/sweep_distance.py</span><span class="what">Code-distance sweep at k = 100 with r = d.</span></div>
+    <div class="file"><span class="path">GateModel/Experiments/plot_hybrid.py</span><span class="what">Three-panel result figure → <code>results/hybrid_result.png</code>.</span></div>
+    <div class="file"><span class="path">GateModel/Experiments/plot_baseline_vs_nb.py</span><span class="what">Baseline vs pure crossover figure (the host-tax evidence).</span></div>
+  </div>
+
+  <h4>Gadget verification and the PBC line</h4>
+  <div class="files">
+    <div class="file"><span class="path">tests/test_frame_free_injection.py</span><span class="what">State-vector proof that circuit-Rz injection needs no frame knowledge; 5 groups including the H-mid-ladder result and the t-like negative control.</span></div>
+    <div class="file"><span class="path">tests/test_rz_factory.py</span><span class="what">11 groups incl. oracle comparison against the compiled RESCQ binary.</span></div>
+    <div class="file"><span class="path">PBC_test/task1_pbc_gadget.py</span><span class="what">The gadget in PBC form + exhaustive verification (1392 branches).</span></div>
+    <div class="file"><span class="path">PBC_test/PBC_tracking.py · PBC_TRACKING.md</span><span class="what">Symbolic Pauli-frame tracking for PBC — the PBC counterpart of Gate_tracking.</span></div>
+    <div class="file"><span class="path">PBC_test/SUMMARY.md</span><span class="what">2D bus-routing study: ancilla arm ×1.20–1.94 vs standard on nine MQT circuits; ×1.5–5.6 at long reaction times.</span></div>
+  </div>
+
+  <h4>Archived</h4>
+  <div class="files">
+    <div class="file"><span class="path">GateModel/old_code/</span><span class="what">Superseded layer-engine family and the strategy-comparison harness. Unmaintained and non-runnable by design — see its README.</span></div>
+  </div>
+</section>
+
+<!-- ============================================================ 07 -->
+<section id="continue">
+  <h2><span class="n">07</span>How to continue</h2>
+
+  <h3>The working loop</h3>
+  <p>Every change to a protocol went through two steps, in order. Keep the order — the second is
+  meaningless without the first.</p>
+  <ol class="body">
+    <li><strong>Verify the implementation matches the idea.</strong>
+    <code>python teleportation/GateModel/Design/test_hybrid.py</code> → must print
+    <code>total cases run: 110</code> and <code>ALL PASSED</code>. Add a scripted scenario for any new
+    branch; the suite asserts at the end that every stats counter and operation label class was
+    exercised, so an untested branch fails the run.</li>
+    <li><strong>Then compare against the baseline.</strong>
+    <code>python teleportation/GateModel/Experiments/compare_hybrid.py</code> → must reproduce
+    <code>worst hybrid/baseline at k&lt;=3: 1.009</code> and a k = 48 mean of <code>0.689</code> before
+    you trust any new number it prints.</li>
+  </ol>
+
+  <h3>Open threads, most promising first</h3>
+  <ul>
+    <li><strong>The correction-latency floor.</strong> Depth-1 speculation is marginal against
+    E_prep by construction. Neither deeper speculation nor more patches fixes it; a lead-time-aware
+    mechanism might. This is the largest remaining inefficiency in the parallel arm.</li>
+    <li><strong>The residual gap to pure parallel on rotation-dense circuits.</strong> qft_16 sits at
+    1.14–1.16 versus pure at k ≥ 16 while every other circuit is at or below 1.0. Grant-guard variants
+    were ruled out as the cause; prioritisation on long rotation chains is the live hypothesis.</li>
+    <li><strong>Mode-aware priority weighting.</strong> <code>rem</code> charges every gate one cycle,
+    including rotations — but a standard rotation holds its data wire ~4 cycles and a parallel one 1.
+    A mode-aware weight is a one-line change and untested.</li>
+    <li><strong>Port the hybrid to the PBC scheduler.</strong> The PBC line already has the verified
+    gadget, frame tracking, and a 2D bus-routing scheduler showing ×1.20–1.94. It does not yet have
+    mode selection — the hybrid's budget-and-fallback structure should transfer, with bus patches
+    playing the host role. Note the known failure mode there: a naive "ancilla for every rotation"
+    policy <em class="term">deadlocks</em> at reaction ≥ 8, and compile-time admission control
+    (frame_cap ≤ 4) was the fix.</li>
+    <li><strong>Reaction time.</strong> Both simulators currently resolve coins instantly. Restoring
+    frame gating with a <code>t_react</code> parameter is where the parallel arm's advantage should
+    grow fastest — the PBC study already measured ×1.5–5.6 at long reaction times.</li>
+  </ul>
+
+  <h3>Two things not to relearn</h3>
+  <div class="callout warn">
+    <p><strong>Orphaned speculative states will silently clog the pool.</strong> A single
+    un-discarded state once held a patch for 8482 rounds and made a circuit 1.75× slower. Every
+    gadget completion path must call the discard hook; the deadlock guard will not catch it, because
+    the guard requires total quiescence.</p>
+    <p><strong>Within-boundary simultaneity needs explicit chronological ordering.</strong> When
+    several racing patches finish inside the same cycle window, processing them in index order lets a
+    slower patch discard the true winner. Makespans are unaffected, so tests on <code>cycles</code>
+    alone will not catch it — the per-round history is the product, and it was wrong.</p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  Gate-model Rz execution study · hybrid scheme handoff · pipeline in
+  teleportation/GateModel/Design · research log in Design/SUMMARY.md
+</footer>
+
+</div>
