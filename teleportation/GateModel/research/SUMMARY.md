@@ -365,3 +365,44 @@ redundant in round 13). What remains: cap_bal -> G -> H, plus
 score[j] = rem[j] (longest remaining path, r rounds per gate) and
 `expected_states()` for the census. Nothing outside the planner
 referenced the removed pieces; 110-case battery re-passed unchanged.
+
+## Round 27 — the correction-latency floor (user question)
+
+Q: do corrections beyond the first still wait for state preparation, even
+as patches grow? **Yes — and the wait plateaus rather than vanishing.**
+
+Measured on qft_8, r=17 (host-wait rounds per correction): 10.0 (k=4),
+8.2 (k=8), 4.1 (k=16), 3.6 (k=24), 3.6 (k=48), 2.9 (k=96). Total host
+stall saturates near ~306 rounds at k=24-48.
+
+**Mechanism — it is a LATENCY floor, not a throughput one.** Depth-1
+speculation gives each next-rung state a lead of exactly one rung
+duration: 34 rounds (standard, 2 cycles) or 17 rounds (parallel,
+1 cycle), against E_prep = 33.7 rounds. From the exact prep
+distribution (6·Geom(p_exp), d=17/p=1e-3): P(prep > 34) = 0.374 and
+P(prep > 17) = 0.676. So ~37-68% of speculative states are late by
+construction, no matter how many patches exist.
+
+**Why patches cannot fix it at r=17:** racing is the only mechanism that
+converts spare patches into lower per-state latency, and the user's cap
+rule (sites = floor(E_prep/r), "expected cycle >= 1 per site") evaluates
+to floor(1.98) = 1 at r=17 — racing is switched OFF exactly in this
+regime. (At r=5 it is 6, fully active.)
+
+**Two candidate fixes measured (6 circuits x 5 seeds):**
+  race_ceil (cap = ceil(E/r) = 2 at r=17): uniformly better —
+    0.986/0.955/0.784/0.711/0.640 -> 0.985/0.951/0.771/0.700/0.631 at
+    k=4/8/16/24/48; the floor itself drops from 3.6 to 2.5 rds/corr at
+    k=48 and 2.9 -> 1.8 at k=96. NOT adopted by default: it contradicts
+    the user's stated cap rule at the boundary (2 sites x 0.99 expected
+    cycles each). Available as `race_ceil=True`.
+  spec_depth=2: WORSE everywhere (1.050 at k=4 vs 0.986) — a
+    depth-2 state is needed only 25% of the time, and the wasted patches
+    starve real demand. Rejected.
+
+**Does the floor hurt the critical path?** Mostly no, and that is the
+non-blocking property working as designed: these waits sit on HOSTS
+while the data wires are already free. The cost is host occupancy (it
+consumes budget H and lengthens tails), not data-path time. The
+standard-mode analogue (state_wait_rounds) does reach 0 by k=24 —
+853 rounds at k=4 -> 286 (k=8) -> 20 (k=16) -> 0 (k>=24).

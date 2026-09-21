@@ -60,7 +60,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              max_cycles=400_000, plan=None, h_frac=1.0,
              speculation=True, racing=True,
              tight_free_max=1, grant_min_free=2,
-             dynamic_budget=False, cascade="balanced-large"):
+             dynamic_budget=False, cascade="balanced-large",
+             race_ceil=False, spec_depth=1):
     dag = GateDAG(circuit)
     comp = compile_frames(dag)
     nnode = len(dag.nodes)
@@ -531,9 +532,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                                 rung_angle(g, kr), "corr"
                                 if g["phase"] != "unadmitted" else "pref"))
             if speculation and g["kind"] == "general":
-                nxt = (g["kr"] + 1 if g["phase"] != "unadmitted" else 2)
-                if not is_clifford_angle_sim(rung_angle(g, nxt)):
-                    demands.append(((2 * grp + 1, 0, j), (j, nxt),
+                base_r = g["kr"] if g["phase"] != "unadmitted" else 1
+                for d in range(1, spec_depth + 1):
+                    nxt = base_r + d
+                    if is_clifford_angle_sim(rung_angle(g, nxt)):
+                        break
+                    demands.append(((2 * grp + d, 0, j), (j, nxt),
                                     rung_angle(g, nxt), "spec"))
         if cascade == "corrfirst" or (cascade == "auto" and plan_h >= 2 * plan.g_reserve):
             # large-H regime: pure-protocol style — corrections globally
@@ -566,7 +570,8 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
             for key, job, angle, kd in demands:      # pass 2: racing duplicates
                 if not free:
                     break
-                n_max = max(1, int(fac.expected_prepare_rounds(angle) / r))
+                _e = fac.expected_prepare_rounds(angle) / r
+                n_max = max(1, math.ceil(_e) if race_ceil else int(_e))
                 have = sites_for(job)
                 while free and 0 < len(have) < n_max and \
                         all(anc[i]["role"] == "prep" for i in have):
