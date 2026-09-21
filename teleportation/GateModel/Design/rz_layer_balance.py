@@ -24,11 +24,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG  # noqa: E402
+from teleportation.GateModel.Design.angles import (  # noqa: E402
+    CLIFFORD_ATOL, needs_magic)
 
 BASE = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
 
 
-def schedule(dag: GateDAG, cap: int | None, deadline: list[int] | None):
+def schedule(dag: GateDAG, cap: int | None, deadline: list[int] | None,
+             atol: float = CLIFFORD_ATOL):
     """Layered list schedule; returns (makespan, rz_per_layer).
 
     Priority: earliest deadline first (deadline=None -> ASAP level, i.e. the
@@ -48,7 +51,7 @@ def schedule(dag: GateDAG, cap: int | None, deadline: list[int] | None):
         deferred: list[int] = []
         for j in ready:
             nd = dag.nodes[j]
-            magic = nd.needs_magic
+            magic = needs_magic(nd.name, nd.theta, atol)
             if (set(nd.qubits) & busy) or (magic and cap is not None and n_rz >= cap):
                 deferred.append(j)
                 continue
@@ -69,7 +72,8 @@ def schedule(dag: GateDAG, cap: int | None, deadline: list[int] | None):
     return layer, rz_per_layer
 
 
-def schedule_layers(dag: GateDAG, cap, deadline) -> list[list[int]]:
+def schedule_layers(dag: GateDAG, cap, deadline,
+                    atol: float = CLIFFORD_ATOL) -> list[list[int]]:
     """Same layered list schedule as ``schedule`` but returning the layers
     themselves: a list of lists, layers[t] = node indices scheduled at
     layer t (every list is a wire-legal antichain: no shared qubits)."""
@@ -86,12 +90,13 @@ def schedule_layers(dag: GateDAG, cap, deadline) -> list[list[int]]:
         deferred: list[int] = []
         for j in ready:
             nd = dag.nodes[j]
-            if (set(nd.qubits) & busy) or (nd.needs_magic and cap is not None
-                                           and n_rz >= cap):
+            if (set(nd.qubits) & busy) or (
+                    needs_magic(nd.name, nd.theta, atol)
+                    and cap is not None and n_rz >= cap):
                 deferred.append(j)
                 continue
             busy.update(nd.qubits)
-            n_rz += nd.needs_magic
+            n_rz += needs_magic(nd.name, nd.theta, atol)
             started.append(j)
         layers.append(started)
         done += len(started)
@@ -105,20 +110,22 @@ def schedule_layers(dag: GateDAG, cap, deadline) -> list[list[int]]:
     return layers
 
 
-def balanced_layers(dag: GateDAG) -> list[list[int]]:
+def balanced_layers(dag: GateDAG,
+                    atol: float = CLIFFORD_ATOL) -> list[list[int]]:
     """The Rz-balanced layering as a list of lists (layers[t] = node ids to
     schedule at layer t): greedy-ASAP depth T0 is the budget; smallest
     rz-per-layer cap meeting T0 wins (ascending scan — cap feasibility is
     not monotone, Graham anomaly)."""
-    t0, profile = schedule(dag, cap=None, deadline=None)
+    t0, profile = schedule(dag, cap=None, deadline=None, atol=atol)
     p0 = max(profile) if profile else 0
     dl = alap_deadlines(dag, t0)
-    lb = math.ceil(dag.n_magic / t0) if dag.n_magic else 0
+    n_rot = sum(needs_magic(nd.name, nd.theta, atol) for nd in dag.nodes)
+    lb = math.ceil(n_rot / t0) if n_rot else 0
     for cap in range(max(lb, 1), max(p0, 1)):
-        m, _ = schedule(dag, cap=cap, deadline=dl)
+        m, _ = schedule(dag, cap=cap, deadline=dl, atol=atol)
         if m <= t0:
-            return schedule_layers(dag, cap, dl)
-    return schedule_layers(dag, None, None)
+            return schedule_layers(dag, cap, dl, atol)
+    return schedule_layers(dag, None, None, atol)
 
 
 def alap_deadlines(dag: GateDAG, horizon: int) -> list[int]:

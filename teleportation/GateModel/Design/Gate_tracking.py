@@ -41,51 +41,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.dag import (                                   # noqa: E402
-    CLIFFORD_ATOL, GateDAG, GateNode, is_clifford_angle)
+from teleportation.dag import GateDAG, GateNode                   # noqa: E402
+from teleportation.GateModel.Design.angles import (               # noqa: E402
+    CLIFFORD_ATOL, classify_rotation, tlike_parts)
 
 BENIGN = {"t": 0, "tdg": 1}
 TWO_PI = 2 * math.pi
 
 
 def classify(node, threshold=CLIFFORD_ATOL):
-    """'clifford' | 'tlike' | 'general' | None (non-rotation).
-
-    Uses the canonical tolerance from dag so that classify() and
-    dag._needs_magic can never disagree: a band where the DAG says
-    "needs magic" while this says "clifford" produces a gate that no
-    execution path will ever run."""
-    if node.name in ("t", "tdg"):
-        return "tlike"
-    if node.name != "rz":
-        return None
-    if is_clifford_angle(node.theta, threshold):
-        return "clifford"
-    k = node.theta / (math.pi / 4)
-    if abs(k - round(k)) <= threshold:
-        return "tlike"
-    return "general"
+    """Node-taking wrapper over angles.classify_rotation — the single
+    policy. Pass `threshold` to override the pipeline default."""
+    return classify_rotation(node.name, node.theta, threshold)
 
 
-def tlike_clifford_k(node):
-    """The Clifford factor a t-like target carries beyond its +-pi/4 part:
-    theta = cliff_k * (pi/2) + sign * (pi/4),  cliff_k in {0,1,2,3}.
-    e.g. Rz(3pi/4) = S . Rz(pi/4) -> cliff_k = 1. Dropping this factor
-    silently executes the wrong rotation."""
-    if node.name in ("t", "tdg") or node.theta is None:
-        return 0
-    s = tlike_sign(node)
-    return int(round((node.theta - s * math.pi / 4) / (math.pi / 2))) % 4
+def tlike_clifford_k(node, threshold=CLIFFORD_ATOL):
+    """Leftover Clifford factor of a t-like target (see angles.tlike_parts):
+    theta = cliff_k*(pi/2) + sign*(pi/4). Rz(3pi/4) -> 1, i.e. S.Rz(pi/4)."""
+    return tlike_parts(node.name, node.theta, threshold)[1]
 
 
-def tlike_sign(node):
+def tlike_sign(node, threshold=CLIFFORD_ATOL):
     """+1 for a T-type target (+pi/4), -1 for Tdg-type (-pi/4)."""
-    if node.name == "t":
-        return +1
-    if node.name == "tdg":
-        return -1
-    r = math.remainder(node.theta, TWO_PI)
-    return +1 if r > 0 else -1
+    return tlike_parts(node.name, node.theta, threshold)[0]
 
 
 @dataclass
@@ -152,14 +130,14 @@ def _conj(masks, node):
             raise ValueError(f"unsupported Clifford {nm!r}")
 
 
-def compile_frames(dag_or_src):
+def compile_frames(dag_or_src, atol=CLIFFORD_ATOL):
     """Run the symbolic pass over program order; returns CompileResult."""
     dag = dag_or_src if isinstance(dag_or_src, GateDAG) else GateDAG(dag_or_src)
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     masks = {}                                 # label -> (z list, x list)
     out = CompileResult()
     for j, nd in enumerate(dag.nodes):
-        kind = classify(nd)
+        kind = classify(nd, atol)
         if nd.name == "m_z":
             q = nd.qubits[0]
             g = frozenset(m for m, (z, x) in masks.items() if x[q])
@@ -170,8 +148,7 @@ def compile_frames(dag_or_src):
         if kind == "tlike":
             q = nd.qubits[0]
             crit = frozenset(m for m, (z, x) in masks.items() if x[q])
-            sign = tlike_sign(nd)
-            cliff_k = tlike_clifford_k(nd)
+            sign, cliff_k = tlike_parts(nd.name, nd.theta, atol)
             out.annotations[j] = Annotation(
                 j, "tlike", q, crit=crit, sign=sign, cliff_k=cliff_k,
                 benign=0 if sign > 0 else 1)

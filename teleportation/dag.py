@@ -201,26 +201,27 @@ def _conflicts(a, b, wire):
     return wire or not _commutes(a, b)
 
 
-CLIFFORD_ATOL = 1e-9          # canonical tolerance, in units of pi/2
+def _angles():
+    """Deferred import: the ONE classification policy lives in
+    GateModel/Design/angles.py, next to the simulators that own the
+    tolerance. Imported lazily so this module stays standalone-importable."""
+    from teleportation.GateModel.Design import angles
+    return angles
 
 
-def is_clifford_angle(theta, atol=CLIFFORD_ATOL):
-    """CANONICAL angle classification for the whole pipeline: symmetric
-    distance to the nearest multiple of pi/2. Every component that decides
-    "is this a Clifford angle?" must call this — the compile pass, the
-    schedulers and the factory alike. A component using its own threshold
-    creates a band where one says 'rotation' and another says 'Clifford',
-    and work is silently dropped."""
-    k = theta / (math.pi / 2)
-    return abs(k - round(k)) <= atol
+def is_clifford_angle(theta, atol=None):
+    """Compat shim -> Design.angles.is_clifford_angle."""
+    a = _angles()
+    return a.is_clifford_angle(theta, a.CLIFFORD_ATOL if atol is None else atol)
 
 
 def _needs_magic(name, theta):
-    if name in ("t", "tdg"):
-        return True
-    if name == "rz":
-        return not is_clifford_angle(theta)
-    return False
+    """Default-tolerance convenience, cached on GateNode for the T-gate,
+    PBC and scheduler_test code that reads ``nd.needs_magic`` directly.
+    The gate-model pipeline does NOT read this attribute — it classifies
+    each gate itself with the tolerance passed to simulate(), so changing
+    the tolerance does not require rebuilding the DAG."""
+    return _angles().needs_magic(name, theta)
 
 
 class CircuitDAG(nx.DiGraph):

@@ -320,25 +320,41 @@ def s16_pure_modes_match_reference_shape():
 
 
 def s17_classification_is_single_policy():
-    """dag._needs_magic and Gate_tracking.classify must never disagree:
-    a band where one says 'rotation' and the other 'clifford' produces a
-    gate no execution path runs (reviewer run 085 -> runaway)."""
+    """ONE policy, honoured by every consumer, and adjustable per run.
+    A band where one component says 'rotation' and another 'Clifford'
+    leaves a gate that no execution path runs (reviewer run 085)."""
     import math as _m
     from teleportation.dag import _needs_magic
+    from teleportation.GateModel.Design.angles import (
+        CLIFFORD_ATOL, classify_rotation, needs_magic)
     from teleportation.GateModel.Design.Gate_tracking import classify
 
     class _N:
         def __init__(self, t): self.name, self.theta = "rz", t
-    for eps in (0, 5e-10, 5e-9, 5e-8, 5e-7, 1e-3):
-        for base in (0.0, _m.pi / 2, _m.pi, 3 * _m.pi / 2):
-            for th in (base + eps, base - eps):
-                nm = _needs_magic("rz", th)
-                cl = classify(_N(th)) == "clifford"
-                assert nm != cl, (th, nm, cl)
-    # and the offending angle now runs end to end
+
+    # every consumer agrees with the one implementation, at any tolerance
+    for atol in (CLIFFORD_ATOL, 1e-7, 1e-5):
+        for eps in (0, 5e-10, 5e-9, 5e-8, 5e-7, 5e-6, 1e-3):
+            for base in (0.0, _m.pi / 2, _m.pi, 3 * _m.pi / 2):
+                for th in (base + eps, base - eps):
+                    kind = classify_rotation("rz", th, atol)
+                    assert classify(_N(th), atol) == kind
+                    assert needs_magic("rz", th, atol) == (kind != "clifford")
+                    if atol == CLIFFORD_ATOL:          # dag's cached default
+                        assert _needs_magic("rz", th) == (kind != "clifford")
+
+    # the offending angle now runs end to end ...
     c = build(1, f"rz({_m.pi / 2 + 5e-9!r}) q[0];\nh q[0];\n")
-    res = run(c, k=4, r=5, seed=0)
-    assert res.cycles > 0
+    assert run(c, k=4, r=5, seed=0).cycles > 0
+    # ... and the knob really reaches the whole pipeline: widening the
+    # tolerance turns that rotation into a Clifford, so no state is needed
+    c2 = build(1, f"rz({_m.pi / 2 + 5e-7!r}) q[0];\nh q[0];\n")
+    tight = run(c2, k=4, r=5, seed=0)
+    loose = run(c2, k=4, r=5, seed=0, clifford_atol=1e-5)
+    assert loose.cycles < tight.cycles, (loose.cycles, tight.cycles)
+    ops = [rec.operation for cyc in loose.history for row in cyc
+           for rec in row.values()]
+    assert not any(o.startswith("preparing") for o in ops), "state still prepped"
 
 
 def s18_tlike_clifford_factor_is_executed():

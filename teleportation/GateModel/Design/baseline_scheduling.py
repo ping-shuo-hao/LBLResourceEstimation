@@ -23,7 +23,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
-from teleportation.GateModel.Design.simulation import is_clifford_angle_sim  # noqa: E402
+from teleportation.GateModel.Design.angles import (                  # noqa: E402
+    CLIFFORD_ATOL, is_clifford_angle)
 
 
 def alap_scores(dag: GateDAG) -> list[int]:
@@ -53,7 +54,7 @@ class Pending:
                        # (False while the rung is already injecting)
 
 
-def demand_cascade(pending, asap, alap):
+def demand_cascade(pending, asap, alap, atol=CLIFFORD_ATOL):
     """Ordered single-copy prep demands: [((node, rung), angle), ...].
 
     Front layer (lowest ASAP level among pending) first: its current-rung
@@ -71,7 +72,7 @@ def demand_cascade(pending, asap, alap):
                             (p.node, p.rung), p.theta * 2 ** (p.rung - 1)))
         nxt = p.rung + 1
         nxt_angle = p.theta * 2 ** (nxt - 1)
-        if not is_clifford_angle_sim(nxt_angle):
+        if not is_clifford_angle(nxt_angle, atol):
             demands.append(((2 * grp + 1, alap[p.node], p.node),
                             (p.node, nxt), nxt_angle))
     demands.sort(key=lambda x: x[0])

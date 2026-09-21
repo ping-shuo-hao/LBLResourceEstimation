@@ -50,19 +50,12 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.dag import (                                      # noqa: E402
-    CLIFFORD_ATOL, GateDAG, is_clifford_angle)
+from teleportation.dag import GateDAG                                # noqa: E402
+from teleportation.GateModel.Design.angles import (                  # noqa: E402
+    CLIFFORD_ATOL, is_clifford_angle, needs_magic)
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.rz_layer_balance import balanced_layers  # noqa: E402
-
-
-def is_clifford_angle_sim(theta: float, atol: float = CLIFFORD_ATOL) -> bool:
-    """Thin alias for the canonical classifier in teleportation.dag, kept
-    for the existing call sites. ONE policy across dag, Gate_tracking and
-    the schedulers; the factory is built with clifford_check=False and
-    never classifies angles itself."""
-    return is_clifford_angle(theta, atol)
 
 
 def clifford_residual(theta: float):
@@ -100,10 +93,11 @@ class SimResult:
 
 
 def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
-             max_cycles=200_000, speculation=True, racing=True):
+             max_cycles=200_000, speculation=True, racing=True,
+             clifford_atol=CLIFFORD_ATOL):
     dag = GateDAG(circuit)
-    comp = compile_frames(dag)
-    layers = balanced_layers(dag)
+    comp = compile_frames(dag, clifford_atol)
+    layers = balanced_layers(dag, clifford_atol)
     nnode = len(dag.nodes)
     layer_of = [0] * nnode
     for lay, members in enumerate(layers):
@@ -112,6 +106,12 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xC0FFEE)
+
+    def is_cliff(theta):
+        """This run's Clifford test: the single policy from angles.py,
+        evaluated at the tolerance passed to simulate()."""
+        return is_clifford_angle(theta, clifford_atol)
+
     lead = max(1, round(fac.expected_prepare_rounds(0.123) / r))
 
     ann = comp.annotations
@@ -277,7 +277,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                         last_end = max(last_end, t + r)
                     else:                                            # fail
                         g["kr"] += 1
-                        if is_clifford_angle_sim(rung_angle(g)):
+                        if is_cliff(rung_angle(g)):
                             discard_job((j, g["kr"]), t)
                             op = clifford_residual(rung_angle(g))
                             if op is None:       # I / Z residual: Pauli frame
@@ -382,7 +382,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 if g["kind"] == "general" and g["phase"] in ("cx", "ready_merge",
                                                              "merging"):
                     nxt = g["kr"] + 1
-                    if not is_clifford_angle_sim(g["theta"] * 2 ** (nxt - 1)) \
+                    if not is_cliff(g["theta"] * 2 ** (nxt - 1)) \
                             and (j, nxt) not in in_flight:
                         specs.append(j)
         jobs = ([("corr", j) for j in stalled] + [("start", j) for j in starts]

@@ -29,6 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from teleportation.GateModel.Design.angles import (                    # noqa: E402
+    CLIFFORD_ATOL, is_clifford_angle, needs_magic)
 from teleportation.GateModel.Design.rz_layer_balance import balanced_layers   # noqa: E402
 
 
@@ -41,7 +43,7 @@ class Plan:
     cap_bal: int = 0                # balanced rz-per-layer cap (demand rate)
 
 
-def expected_states(theta, kind, max_doublings=30):
+def expected_states(theta, kind, max_doublings=30, atol=CLIFFORD_ATOL):
     """E[states] a rotation consumes: t-like exactly 1; a general angle
     needs 2(1 - 2^-m) where m = doublings until the angle is Clifford."""
     if kind != "general":
@@ -50,30 +52,30 @@ def expected_states(theta, kind, max_doublings=30):
     while m < max_doublings:
         th *= 2
         m += 1
-        kk = th / (math.pi / 2)
-        if abs(kk - round(kk)) <= 1e-9:
+        if is_clifford_angle(th, atol):
             break
     return 2 * (1 - 2 ** -m)
 
 
-def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=None, h_frac=1.0):
+def make_plan(dag, comp, k, r, expected_prep_rounds, n_bar=None,
+              h_frac=1.0, atol=CLIFFORD_ATOL):
     """Host budget + score-ranked marks for pool size k.
 
     n_bar=None (default) runs the exact per-angle state census; pass a
     float to override with a flat estimate.
     """
     n = len(dag.nodes)
-    is_rot = [nd.needs_magic for nd in dag.nodes]
+    is_rot = [needs_magic(nd.name, nd.theta, atol) for nd in dag.nodes]
     generals = [j for j, a in comp.annotations.items() if a.kind == "general"]
 
     # demand rate: peak rotations per layer in the balanced layering
     cap_bal = max((sum(1 for j in lay if is_rot[j])
-                   for lay in balanced_layers(dag)), default=0)
+                   for lay in balanced_layers(dag, atol)), default=0)
 
     # generation reserve G = rate x states-per-rotation x patch-cycles
     # per state (Little's law), floored at 1 while any rotation exists.
     if n_bar is None:
-        vals = [expected_states(a.theta, a.kind)
+        vals = [expected_states(a.theta, a.kind, atol=atol)
                 for a in comp.annotations.values()]
         n_bar = sum(vals) / len(vals) if vals else 1.0
     e_cycles = expected_prep_rounds / r

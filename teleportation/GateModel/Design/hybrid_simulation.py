@@ -23,7 +23,8 @@ parallel gadget's own frame waits live on the host, off the data path.
 Output: HybridResult — SimResult fields (identical history format) plus
 mode map and delay-attribution stats. Time: r rounds / logical cycle,
 factory on the shared round clock (clifford_check=False; the DAG rule
-is_clifford_angle_sim is the single classification policy).
+Design/angles.py is the single classification policy, and its
+tolerance is the `clifford_atol` argument).
 """
 
 from __future__ import annotations
@@ -37,10 +38,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
+from teleportation.GateModel.Design.angles import (                  # noqa: E402
+    CLIFFORD_ATOL, is_clifford_angle, needs_magic)
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.simulation import (                     # noqa: E402
-    Record, IDLE, is_clifford_angle_sim, clifford_residual)
+    Record, IDLE, clifford_residual)
 from teleportation.GateModel.Design.hybrid_planner import make_plan  # noqa: E402
 
 
@@ -61,15 +64,24 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
              speculation=True, racing=True,
              tight_free_max=1, grant_min_free=2,
              dynamic_budget=False, cascade="balanced-large",
-             race_ceil=False, spec_depth=1, frame_gate_parallel=True):
+             race_ceil=False, spec_depth=1, frame_gate_parallel=True,
+             clifford_atol=CLIFFORD_ATOL):
     dag = GateDAG(circuit)
-    comp = compile_frames(dag)
+    comp = compile_frames(dag, clifford_atol)
     nnode = len(dag.nodes)
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xBA5E11E)   # baseline-aligned stream
+
+    def is_cliff(theta):
+        """This run's Clifford test: the single policy from angles.py,
+        evaluated at the tolerance passed to simulate()."""
+        return is_clifford_angle(theta, clifford_atol)
+
     ann = comp.annotations
-    is_rot = [nd.needs_magic for nd in dag.nodes]
+    # classification happens HERE, with this run's tolerance:
+    is_rot = [needs_magic(nd.name, nd.theta, clifford_atol)
+              for nd in dag.nodes]
     n_rot = sum(is_rot)
     if n_rot and k < 1:
         raise ValueError(f"infeasible: {n_rot} rotation(s) need k >= 1, got k={k}")
@@ -84,7 +96,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
     if cascade == "balanced-large" and plan is not None and \
             plan.h_max >= 2 * max(1, plan.g_reserve):
         from teleportation.GateModel.Design.rz_layer_balance import balanced_layers
-        _lay = balanced_layers(dag)
+        _lay = balanced_layers(dag, clifford_atol)
         asap = [0] * nnode
         for _l, _members in enumerate(_lay):
             for _j in _members:
@@ -337,7 +349,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     last_end = max(last_end, t + r)
                 else:
                     g["kr"] += 1
-                    if is_clifford_angle_sim(rung_angle(g)):
+                    if is_cliff(rung_angle(g)):
                         discard_job((j, g["kr"]), t)
                         op = clifford_residual(rung_angle(g))
                         if op is None:
@@ -362,7 +374,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                     del gad[j]
                 else:
                     g["kr"] += 1
-                    if is_clifford_angle_sim(rung_angle(g)):
+                    if is_cliff(rung_angle(g)):
                         discard_job((j, g["kr"]), t)
                         op = clifford_residual(rung_angle(g))
                         q = dag.nodes[j].qubits[0]
@@ -594,7 +606,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 base_r = g["kr"] if g["phase"] != "unadmitted" else 1
                 for d in range(1, spec_depth + 1):
                     nxt = base_r + d
-                    if is_clifford_angle_sim(rung_angle(g, nxt)):
+                    if is_cliff(rung_angle(g, nxt)):
                         break
                     demands.append(((2 * grp + d, 0, j), (j, nxt),
                                     rung_angle(g, nxt), "spec"))

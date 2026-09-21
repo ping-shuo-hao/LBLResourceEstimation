@@ -34,24 +34,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
+from teleportation.GateModel.Design.angles import (                  # noqa: E402
+    CLIFFORD_ATOL, is_clifford_angle, needs_magic)
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
 from teleportation.GateModel.Design.simulation import (                     # noqa: E402
-    Record, IDLE, SimResult, is_clifford_angle_sim, clifford_residual)
+    Record, IDLE, SimResult, clifford_residual)
 from teleportation.GateModel.Design.baseline_scheduling import (            # noqa: E402
     Pending, alap_scores, demand_cascade, racing_cap)
 
 
 def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
-             max_cycles=400_000):
+             max_cycles=400_000, clifford_atol=CLIFFORD_ATOL):
     dag = GateDAG(circuit)
     nnode = len(dag.nodes)
     n = 1 + max((q for nd in dag.nodes for q in nd.qubits), default=-1)
     fac = RzFactoryModel(d_factory, p, rng=seed, clifford_check=False)
     coin = random.Random(seed ^ 0xBA5E11E)
 
+    def is_cliff(theta):
+        """This run's Clifford test: the single policy from angles.py,
+        evaluated at the tolerance passed to simulate()."""
+        return is_clifford_angle(theta, clifford_atol)
+
+
     asap = dag.level
     alap = alap_scores(dag)
-    is_rot = [nd.needs_magic for nd in dag.nodes]
+    # classification happens HERE, with this run's tolerance:
+    is_rot = [needs_magic(nd.name, nd.theta, clifford_atol)
+              for nd in dag.nodes]
     n_rot = sum(is_rot)
     if n_rot and k < 1:
         raise ValueError(
@@ -168,7 +178,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                 else:                                                # fail
                     g["kr"] += 1                     # correction inserted as
                     g["phase"] = "pending"           # the qubit's front gate
-                    if is_clifford_angle_sim(rung_angle(g)):
+                    if is_cliff(rung_angle(g)):
                         discard((j, g["kr"]), t)
                         if clifford_residual(rung_angle(g)) is None:
                             finish(j, t)         # I/Z residual: Pauli frame
@@ -237,7 +247,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
         pending = [Pending(j, g["kr"], g["theta"], g["phase"] == "pending")
                    for j, g in gad.items()
                    if g["phase"] in ("pending", "inject")]
-        demands = demand_cascade(pending, asap, alap)
+        demands = demand_cascade(pending, asap, alap, clifford_atol)
         free = [i for i, a in enumerate(anc) if a["role"] == "idle"]
 
         def launch(site, job, angle):
