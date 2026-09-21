@@ -406,3 +406,38 @@ while the data wires are already free. The cost is host occupancy (it
 consumes budget H and lengthens tails), not data-path time. The
 standard-mode analogue (state_wait_rounds) does reach 0 by k=24 —
 853 rounds at k=4 -> 286 (k=8) -> 20 (k=16) -> 0 (k>=24).
+
+## Round 28 — code-distance sweep at large k (user question)
+
+Q: at d in {3,5,7,9,11} with large k (=100), is the improvement similar
+to the d=17 case? **Yes — it is essentially d-INDEPENDENT.**
+(Even d is not a valid surface-code distance; 9 substituted for the
+user's "8", matching RESCQ's own seq 3 2 11 sweep.)
+
+Setup (`research/sweep_distance.py`, 720 runs): r = d and d_factory = d
+(RESCQ convention: one lattice-surgery cycle = d syndrome rounds),
+k=100, p=1e-3, 8 circuits x 5 seeds.
+
+MEAN improvement vs the standard-injection baseline:
+  d      =   3     5     7     9    11    17
+  hybrid =  33%   34%   34%   35%   34%   36%
+  pure   =  36%   37%   37%   37%   36%   38%
+Per circuit the flatness is even sharper (qft_16: 42/42/42/43/42/43%;
+vqe_two_local_8: 29% at every d; cdkm: 23% at every d). Hybrid mode mix
+is also flat: 92-93% of rungs run parallel at every d.
+
+**Why it is flat.** At k=100 supply is not the constraint, so the
+advantage is purely structural: a standard rung blocks its data qubit 2
+CYCLES and a parallel rotation 1 CYCLE, and both scale with r = d, so
+the ratio cancels d. State cost per cycle does vary non-monotonically
+(E_prep/r = 2.15, 1.39, 1.14, 1.08, 1.12, 1.98 cycles for d = 3, 5, 7,
+9, 11, 17 — the RESCQ Fig. 16 effect), but at large k that variation is
+absorbed by the pool and, where it is not, it hurts the BASELINE more
+(its waits block data) than the parallel modes (waits sit on hosts) —
+which is why the mild upward drift with d goes in the hybrid's favour.
+
+**What does change with d: absolute time.** Makespan in cycles is
+nearly constant (qft_16 baseline: 206/206/206/206/204/217 cycles), so
+physical time in syndrome rounds scales ~linearly with d (qft_16
+hybrid: 359 -> 2084 rounds from d=3 to d=17). The scheduling advantage
+is scale-free; the error-correction cost is not.
