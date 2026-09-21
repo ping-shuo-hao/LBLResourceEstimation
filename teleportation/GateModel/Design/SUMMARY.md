@@ -441,3 +441,87 @@ nearly constant (qft_16 baseline: 206/206/206/206/204/217 cycles), so
 physical time in syndrome rounds scales ~linearly with d (qft_16
 hybrid: 359 -> 2084 rounds from d=3 to d=17). The scheduling advantage
 is scale-free; the error-correction cost is not.
+
+---
+
+## Round 29 — explicit measurement bits, and the two t-like bugs they exposed
+
+**Change requested.** Replace the 0.5 success-coin with explicit 0/1
+measurement-bit sampling, derive each branch through the frame-tracking
+criterion, and stall any correction whose criterion involves unresolved
+frame labels.
+
+**Implemented** in `frame_state.py`: every rung samples a real unbiased
+bit, and the branch is derived — `succeeds` iff `s_k ⊕ parity(f_i) == 0`,
+`benign` iff `raw ⊕ parity(f_i) == BENIGN` — with the fold-back `M_i`
+sampled too and all bits exported for replay. The frame stall is now a
+*consequence*: if any label in `f_i` has no value the gadget literally
+cannot tell success from failure, so the old hand-placed `crit_ok`
+exemption for standard-mode owners was deleted as redundant. Added frame
+admission control (`frame_cap=4`). One deadlock fixed along the way: the
+Clifford-truncation path set a resolution *time* without a *value*,
+stranding every reader (hung qft_8; tripped 60/135 baseline runs).
+Resolution now funnels through a single helper in each simulator.
+
+**The parity proof decayed silently.** "H = 0 is seed-identical to the
+baseline" had been the small-k parity argument since round 6. It rested
+on both arms consuming the same RNG stream — and explicit bits ended
+that: the arms now draw a different *number* of bits in a different
+*order*, so equal seeds stopped meaning equal trajectories. Nothing
+failed; the check just quietly became an estimate, and a bad one. At 10
+seeds the worst small-k circuit read 1.115, which looked like a real
+regression but is sampling noise (1.029 ± 0.045 at 40 seeds, CI over 1.0).
+
+**Rebuilt as a deterministic-bit test, which immediately found two real
+bugs.** Feed *both* arms the same fixed bit pattern and outcomes are equal
+by construction, so any divergence in cycles is a difference in the model:
+
+1. **`BENIGN` was sign-dependent** — 0 for `T`, 1 for `Tdg` — inverting
+   every `tdg` outcome, applying a repair when none was owed and skipping
+   one when it was. Exact state-vector simulation settles it: injecting
+   `|m_θ⟩` and Z-measuring the resource applies `Rz(+θ)` on `s = 0` and
+   `Rz(−θ)` on `s = 1`, so **`s = 0` is benign for both signs**; the sign
+   selects *which* Clifford the bad branch owes (`S` for +π/4, `SDG` for
+   −π/4), not which branch is bad. Self-inflicted in this round, and s19
+   had been updated to match — the test was enshrining the bug.
+
+2. **A standard-mode t-like injection was billed `r`** — the CX alone,
+   resource measurement never charged — against `2r` in the baseline *and*
+   on the hybrid's own general path. A free half-injection on every
+   `t`/`tdg`. Census: t-like gates are **33% of all magic-consuming gates**
+   in the MQT Clifford+Rz set and **100% of them in the adders**, which are
+   4 of the 12 comparison circuits.
+
+**Cost of the correction: the k = 48 mean gain falls from 30.3% to 20.4%.**
+The corrected run is self-validating in a way the old one was not — the
+three all-t-like circuits now sit at 0.996–1.000 across every k, which is
+exactly what the design requires (hosts are granted only to *general*
+rotations, so a circuit of nothing but t-like gates has nothing to
+parallelize and must reduce to the baseline). Those same circuits
+previously reported a 0.79 "gain", which round 24 had already flagged as
+suspicious — "cdkm's flat 0.79 is gadget-level, not scheduling" — without
+finding the cause. This was the cause.
+
+**Scope correction.** "H = 0 ⟹ the hybrid *is* the baseline" was never
+true and should not be restated. H = 0 forces standard mode everywhere
+(structural, still asserted), but the two arms keep their own admission
+ordering, so whenever several rotations are ready they may pick different
+ones first and diverge legitimately. s21 now states this precisely: part A
+asserts exact equality only on strictly *sequential* circuits, where the
+schedule is forced and any difference must be gadget semantics (144
+comparisons: 6 circuits × 6 bit patterns × 4 pool sizes); part B asserts
+the structural no-host invariant on circuits with parallelism. Both bugs
+above break part A. Suite is now 444 cases.
+
+**Lesson worth carrying.** A billing asymmetry between two arms of a
+comparison does not look like a bug — it looks like a result. This one
+survived 28 rounds of iteration and three reviewer audits, because every
+aggregate timing it touched stayed plausible. The only thing that exposed
+it was removing all randomness and all scheduling freedom at once, so a
+single cycle of difference had nowhere to hide.
+
+**Still open:** `simulation.py` (the pure-parallel reference arm) has not
+been ported — it still draws abstract coins with no criterion and no frame
+stalls, so its numbers remain optimistic. That biases hybrid-vs-pure
+*against* the hybrid, so the "beats both endpoints" claim is conservative,
+but the asymmetry should be closed before that claim is published.
