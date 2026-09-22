@@ -21,7 +21,8 @@ The policy under scarcity (fewer sites than pending rotations):
   3. lookahead is rationed -- buried work gets a patch only when every ready
      rotation is served;
   4. reclaim -- if the front is starving and no patch is free, a patch held
-     for unreachable work is released;
+     for unreachable work is discarded (the same visible one-round Discard
+     as a racing loser; the patch rejoins the pool the next round);
   5. racing duplicates only for ready jobs, only while every copy is still
      in flight, capped at floor(E_prep / r) copies.
 """
@@ -86,7 +87,13 @@ def plan_preparation(view, free, race=True):
     dem = demand(view)
     unmet_ready = [e for e in dem if e[0] and not view.sites_for(e[4])]
 
-    # reclaim a patch held for work that cannot start, if the front needs one
+    # Reclaim a patch held for work that cannot start, if the front needs
+    # one. A reclaim is a DISCARD: the patch spends a visible one-round
+    # Discard and joins the pool the NEXT round -- so it is NOT appended to
+    # `free` here, and the starving job's Prep goes out on the following
+    # round when free_sites() offers the patch. (It used to be reused in
+    # this same action batch; that shortcut died with the unification of
+    # Release and the racing-loser discard.)
     if unmet_ready and not free:
         for i, s in enumerate(view.sites):
             if s.role != HOLDING or s.job is None:
@@ -96,7 +103,6 @@ def plan_preparation(view, free, race=True):
             if g is None or (g["phase"] == "pending"
                              and owner not in view.dag.front):
                 acts.append(Release(i))
-                free.append(i)
                 break
 
     for ready, j, rung, theta, job in dem:                 # one copy each

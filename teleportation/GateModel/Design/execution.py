@@ -804,9 +804,19 @@ def _apply(eng, act):
     elif isinstance(act, Inject):
         _do_inject(eng, act)
     elif isinstance(act, Release):
+        # A reclaim is a DISCARD, not a third way out of the pool (user
+        # decision, 2026-09-22). There are exactly two exits: the consuming
+        # measurement, and the one-round Discard -- which has two triggers,
+        # losing a race and this scheduler-decided reclaim. The patch spends
+        # the same visible Discard round as a racing loser and is an
+        # ordinary free ancilla from the NEXT round; it can no longer be
+        # re-prepped in the same round it was reclaimed.
         i = act.site
         eng.release(eng.aq(i))
-        eng.sites[i].reset()
+        eng.sites[i].role, eng.sites[i].theta, eng.sites[i].job = \
+            IN_USE, None, None
+        eng.occupy(eng.aq(i), "Discard", 0, kind="discard")
+        eng.stats["reclaims"] = eng.stats.get("reclaims", 0) + 1
     else:
         raise TypeError(f"unknown action {act!r}")
 

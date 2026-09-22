@@ -490,6 +490,44 @@ def a12_racing_loser_shows_one_discard_round_then_frees():
     CASES += 2
 
 
+def a13_release_is_a_discard():
+    """There are exactly TWO ways out of the pool: the consuming measurement
+    and the one-round Discard. A `Release` reclaim is not a third -- it is
+    the Discard's second trigger (scheduler-decided instead of race-lost),
+    with identical mechanics: visible `Discard` record for one round, role
+    `in_use` during it, ordinary free ancilla from the next round. The old
+    shortcut -- reclaim and re-prep the same patch in the same action batch
+    -- is gone with it.
+
+    Part 2 re-runs the circuit whose starvation deadlock motivated the
+    reclaim (qft_5 at k = 2): the one-round delay must not bring the
+    deadlock back."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    eng = Engine(c, k=2, r=9, seed=0)
+    # a held state whose owner is unreachable, reclaimed by the scheduler
+    eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = HOLDING, 0.3, (0, 1)
+    eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
+    eng.t = 4
+    ex._apply(eng, Release(0))
+    b = eng.status[eng.aq(0)]
+    assert eng.sites[0].role == IN_USE and b is not None and \
+        b.op == "Discard" and b.kind == "discard", \
+        f"reclaim is not a discard: role={eng.sites[0].role}, entry={b}"
+    assert eng.stats.get("reclaims") == 1
+    b.remaining -= 1                        # the discard round elapses
+    eng.t = 5
+    ex._retire(eng)
+    assert eng.sites[0].role == FREE and eng.status[eng.aq(0)] is None
+    ex._do_prep(eng, Prep(0, 0.7, (99, 1)))    # next round: normal ancilla
+    assert eng.sites[0].role == PREPARING
+    CASES_INC()
+
+    # part 2: the deadlock case that motivated the reclaim still terminates
+    res = go("data/circuits/mqt/Clifford+Rz/qft_5.qasm",
+             BaselineScheduler(), k=2, r=17, seed=0, max_rounds=2_000_000)
+    assert res.cycles > 0
+
+
 def b04_reservations_are_owner_gated():
     """A hold/wait entry that names a gadget may only be consumed by that
     gadget's own operations. The engine enforces it with an assertion, so

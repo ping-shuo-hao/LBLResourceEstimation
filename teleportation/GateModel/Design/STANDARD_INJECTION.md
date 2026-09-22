@@ -22,7 +22,7 @@ there for what each archived file was and why you might come back for it).
 | `execution.py` | **the engine.** Owns all mutable state: the clock, the per-qubit status list, the mutable DAG, the ancilla pool, the Pauli frame, measurement sampling. Takes commands and changes state — it never plans anything. Also defines the action vocabulary and the output types `Record` / `ExecResult`. |
 | `preparation.py` | **resource-state generation planning**, shared by both schedulers: `demand()` + `plan_preparation()`. Planning code, so it lives outside the engine; like a scheduler it only reads the view and returns actions. |
 | `scheduler_baseline.py` | **the standard-injection policy.** Reads a view, returns actions. ~90 lines; the whole baseline "algorithm" is `BaselineScheduler.decide()`. |
-| `test_execution.py` | 207 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
+| `test_execution.py` | 209 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
 | `angles.py` | the single angle-classification policy (`clifford` / `tlike` / `general`), one tolerance knob. Nothing else may own a threshold. |
 | `Gate_tracking.py` | compile pass: criterion sets `f_i`, frame labels, t-like decomposition (`sign`, `cliff_k`). |
 | `rz_factory.py` | RESCQ-port resource-state factory: stochastic preparation durations. |
@@ -87,13 +87,14 @@ These are the design decisions everything else follows from (user-specified,
    on the critical path of every correction. That is the price of the rule, not a
    bug. Asserted by `a01`.
 
-2. **An ancilla's life ends at a measurement, not a timer.** A site moves
-   `free → preparing → holding → in_use → free`, and the last step happens when the
-   measurement that *consumed* it resolves. Two exceptions, both discards: a racing
-   loser spends exactly one visible `Discard` round when a sibling copy matures
-   first (role `in_use` for that round, free from the next — §6), and a `Release`
-   reclaim frees a patch instantly, scheduler-decided. No site ever leaks: at
-   termination every site is `free`. Asserted by `a02`, `a03`, `a11`, `a12`.
+2. **An ancilla's life ends at a measurement or a discard — nothing else.** A site
+   moves `free → preparing → holding → in_use → free`, and the last step happens
+   either when the measurement that *consumed* it resolves, or through the one-round
+   visible `Discard` (role `in_use` for that round, free from the next). The Discard
+   has two triggers with identical mechanics: losing a race when a sibling copy
+   matures first, and a scheduler-decided `Release` reclaim (§6). No site ever
+   leaks: at termination every site is `free`. Asserted by `a02`, `a03`, `a11`,
+   `a12`, `a13`.
 
 3. **Gadgets are expanded into the DAG, not simulated beside it.** A mode decision
    replaces the rotation node with the operations that mode performs; a correction is
@@ -122,7 +123,7 @@ apart.
 | `Prep` | `site, theta, job` | start preparing `|m_θ⟩` on ancilla `site` for `job` | any syndrome round; site must be `free` |
 | `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10) |
 | `Inject` | `node, mode, site, host` | expand rotation `node` in `mode`, consuming the held state on `site`. Baseline always passes `mode="standard"`, `host=None` | cycle boundaries; site must be `holding` |
-| `Release` | `site` | abandon a site's state, return it to the pool | used by the preparation policy's reclaim (§6) |
+| `Release` | `site` | discard a site's state: the patch spends a one-round `Discard` (role `in_use`) and rejoins the pool the **next** round | used by the preparation policy's reclaim (§6) |
 
 `job` is always the tuple `(rotation_node, rung)` — **never an angle**. Two rotations
 that happen to want the same angle are different jobs; keying by angle once caused
@@ -285,8 +286,12 @@ deadlock (observed on qft_5 at k=2 during bring-up). Hence three guards:
 1. **Lookahead is rationed:** an unready rotation may take a patch only when every
    ready one is already served.
 2. **Reclaim:** if ready demand is unserved and no patch is free, one patch held for
-   *unreachable* work is `Release`d — its state is discarded; an unused state costs
-   far less than a stalled front.
+   *unreachable* work is `Release`d — an unused state costs far less than a stalled
+   front. The reclaim is a **discard with the same mechanics as a racing loss**: the
+   patch shows a one-round `Discard` record and rejoins the pool the *next* round,
+   so the starving job's `Prep` goes out on the round after the reclaim, not in the
+   same action batch (`a13`, which also re-runs the qft_5 k = 2 deadlock case to
+   show the one-round delay does not bring the starvation deadlock back).
 3. **One copy per job first**, racing duplicates only afterwards.
 
 **Racing:** spare sites may duplicate the preparation of a *ready* job, capped at
@@ -434,7 +439,7 @@ clifford_atol=1e-9)` → `ExecResult`:
 
 ```bash
 # the verification gate — run after ANY engine/scheduler change
-python teleportation/GateModel/Design/test_execution.py   # 207 cases, ALL PASSED
+python teleportation/GateModel/Design/test_execution.py   # 209 cases, ALL PASSED
 
 # a quick run
 python - <<'EOF'
@@ -454,7 +459,8 @@ records · `a08` **H=0 hybrid ≡ baseline, cycle-for-cycle, same seed** · `a09
 quantization · `a10` a bound host is never idle/grabbable · `a11` allocation and
 occupancy agree (non-free site ⟺ status entry, both directions; no site leaks past
 termination) · `a12` racing loser shows one `Discard` round, then re-preppable
-mid-cycle · `b01` view cannot mutate
+mid-cycle · `a13` a `Release` reclaim is a discard (and the starvation-deadlock case
+still terminates) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
 op cannot consume a reserved patch · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
