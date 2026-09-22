@@ -396,16 +396,54 @@ def a11_allocation_and_occupancy_agree():
 # ---------------------------------------------------------------------------
 
 def b01_scheduler_cannot_mutate_state():
-    """A scheduler sees a view, not the engine. Verify the view exposes no
-    handle that would let a policy change the run behind the engine's back."""
-    c = build(1, "rz(0.3) q[0];\n")
+    """A scheduler sees a view, not the engine — checked by MUTATION PROBES,
+    not by method-name inspection. The original test only asserted that no
+    method named execute/insert/... existed, while every accessor handed out
+    live objects: a reviewer's four direct-mutation probes (2026-09-22) all
+    changed engine state without an Action. Each probe is now attempted and
+    must either raise or land on a copy."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
     eng = Engine(c, k=2, r=17, seed=0)
     view = ExecView(eng)
-    for name in ("execute", "insert", "occupy", "release", "sites_reset"):
-        assert not hasattr(view, name), f"view exposes {name}()"
-    # the site tuple is a copy: mutating it must not reach the engine
-    snapshot = view.sites
-    assert isinstance(snapshot, tuple)
+    eng.occupy(0, "X", 5, kind="gate")
+
+    # probe 1: site roles through view.sites
+    view.sites[0].role = IN_USE
+    assert eng.sites[0].role == FREE, "view.sites leaks live Site objects"
+
+    # probe 2: gadget records through view.gadgets
+    try:
+        view.gadgets[0]["phase"] = "done"
+        raise AssertionError("view.gadgets leaks live gadget dicts")
+    except TypeError:
+        pass
+    assert eng.gad[0]["phase"] == "pending"
+
+    # probe 3: status entries through view.status
+    b = view.status(0)
+    b.remaining = -999
+    assert eng.status[0].remaining == 5, "view.status leaks live Busy entries"
+
+    # probe 4: the graph through view.dag
+    d = view.dag
+    for attack in (lambda: d.front.add(99),
+                   lambda: setattr(d, "front", set())):
+        try:
+            attack()
+            raise AssertionError("view.dag leaks a mutation surface")
+        except (AttributeError, TypeError):
+            pass
+    assert not hasattr(d, "execute") and not hasattr(d, "insert")
+    assert not hasattr(d, "add_node") and not hasattr(d, "remove_node")
+
+    # probe 5: GateNode through op_of
+    op = view.op_of(1)
+    op.qubits = (7,)
+    assert eng.G.nodes[1]["op"].qubits != (7,), "op_of leaks live GateNodes"
+
+    # and the user-spec ancilla lists are plain data, consistent with a11
+    assert view.ancilla_busy() == [False, False]
+    assert view.ancilla_status() == [None, None]
     CASES_INC()
 
 
@@ -460,7 +498,7 @@ def a12_racing_loser_shows_one_discard_round_then_frees():
             # and it can take a NEW preparation task immediately, round 9 --
             # mid-cycle (the boundary of these 9-round cycles is round 9,
             # but that is coincidence; repeat at 10 below proves mid-cycle)
-            ex._do_prep(eng, Prep(1, 0.7, (99, 1)))
+            ex._do_prep(eng, Prep(1, 0.7, (0, 2)))   # a REAL gadget's job
             assert eng.sites[1].role == PREPARING
             break
         for q in range(eng.n + eng.k):
@@ -484,7 +522,7 @@ def a12_racing_loser_shows_one_discard_round_then_frees():
         ex._retire(eng2)
         if t == 8:
             assert eng2.sites[1].role == FREE
-            ex._do_prep(eng2, Prep(1, 0.7, (99, 1)))   # mid-cycle: allowed
+            ex._do_prep(eng2, Prep(1, 0.7, (0, 2)))  # a REAL gadget's job   # mid-cycle: allowed
             assert eng2.sites[1].role == PREPARING
         for q in range(eng2.n + eng2.k):
             b = eng2.status[q]
@@ -523,7 +561,7 @@ def a13_release_is_a_discard():
     eng.t = 5
     ex._retire(eng)
     assert eng.sites[0].role == FREE and eng.status[eng.aq(0)] is None
-    ex._do_prep(eng, Prep(0, 0.7, (99, 1)))    # next round: normal ancilla
+    ex._do_prep(eng, Prep(0, 0.7, (0, 2)))    # next round: normal ancilla
     assert eng.sites[0].role == PREPARING
     CASES_INC()
 
@@ -538,17 +576,19 @@ def b04_reservations_are_owner_gated():
     gadget's own operations. The engine enforces it with an assertion, so
     'reserved' is a hard guarantee, not a convention the shipped schedulers
     happen to respect."""
-    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    c = build(1, "h q[0];\nrz(0.3) q[0];\n")   # h first, so it is READY
     eng = Engine(c, k=2, r=17, seed=0)
-    # a patch reserved for gadget 0 ...
-    eng.occupy(eng.aq(0), "waiting injection", None, kind="wait", owner=0)
+    rz = next(j for j in eng.G if eng.G.nodes[j]["op"].name == "rz")
+    # a patch reserved for the rotation gadget ...
+    eng.occupy(eng.aq(0), "waiting injection", None, kind="wait", owner=rz)
     # ... and a foreign op (the circuit's own H, owner None) trying to use it
     h_node = next(j for j in eng.G if eng.G.nodes[j]["op"].name == "h")
+    assert h_node in eng.G.front
     eng.G.nodes[h_node]["op"].qubits = (eng.aq(0),)     # aim it at the patch
     try:
         ex._do_run(eng, Run(h_node))
     except AssertionError as e:
-        assert "reserved for gadget 0" in str(e)
+        assert f"reserved for gadget {rz}" in str(e)
         CASES_INC()
         return
     raise AssertionError("a foreign op consumed a reserved patch")
@@ -581,6 +621,120 @@ def b05_discard_only_touches_preparing_or_holding():
     eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
     ex._apply(eng, Discard(0))
     assert eng.status[eng.aq(0)].op == "Discard"
+    CASES_INC()
+
+
+def b06_reviewer_audit_2026_09_22():
+    """One scenario per finding of the external audit, so none regresses.
+
+    1. The parser's identity-drop threshold follows clifford_atol: at
+       atol=0 a tiny nonzero rotation is KEPT, and QASM and GateNode-list
+       inputs agree exactly (it was a hard-coded 1e-9 that silently deleted
+       the rotation from QASM only -- angle error 8e-10, resource error
+       whole gadgets).
+    2. A state committed by Inject("rung") is in_use immediately, so the
+       committed-but-holding window in which a Discard could truncate a
+       ladder is closed. (Discard against a running MZ is b05.)
+    3. Rejected actions mutate nothing: a two-qubit Run whose second
+       operand is busy leaves the first operand's reservation intact.
+    4. Unknown injection modes and unready nodes are refused, as are
+       Preps for jobs that do not exist (the orphan-holding-site vector).
+    5. Invalid parameters raise instead of returning nonsense
+       (r=-1 used to return cycles=-18 with an empty history).
+    6. A run that completes exactly at max_rounds is accepted (fencepost:
+       used to need max_rounds+1).
+    """
+    from teleportation.dag import GateNode
+
+    # -- 1: parser threshold is the run's threshold ------------------------
+    qasm = build(1, "h q[0];\nrz(8e-10) q[0];\nh q[0];\n")
+    nodes = [GateNode("h", (0,)), GateNode("rz", (0,), 8e-10),
+             GateNode("h", (0,))]
+    rq = go(qasm, k=2, r=5, seed=0, clifford_atol=0)
+    rn = go(nodes, k=2, r=5, seed=0, clifford_atol=0)
+    assert rq.stats["preps"] > 0, "atol=0 still deletes the rotation"
+    assert (rq.total_rounds, rq.stats["preps"]) == \
+        (rn.total_rounds, rn.stats["preps"]), "QASM and node list disagree"
+    dflt = go(qasm, k=2, r=5, seed=0)
+    assert dflt.stats["preps"] == 0, "default tolerance changed"
+
+    # -- 2: the rung window is closed --------------------------------------
+    c = build(1, "rz(0.3) q[0];\n")
+    eng = Engine(c, k=2, r=5, seed=0)
+    g = eng.gad[0]
+    g.update(mode="parallel", phase="need_state", host=1, rung=2)
+    eng.sites[1].role = IN_USE
+    eng.occupy(eng.aq(1), "waiting resource state", None, kind="wait", owner=0)
+    eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = \
+        HOLDING, 0.6, (0, 2)
+    eng.occupy(eng.aq(0), "holding Rz(0.600)", None, kind="hold", owner=0)
+    ex._apply(eng, Inject(0, "rung", 0, None))
+    assert eng.sites[0].role == IN_USE, "committed state still 'holding'"
+    assert ExecView(eng).ancilla_status()[0] == "injecting"
+    try:
+        ex._apply(eng, Discard(0))
+        raise AssertionError("Discard accepted on a committed state")
+    except AssertionError as e:
+        assert "only a preparing or holding" in str(e)
+
+    # -- 3: rejected actions mutate nothing --------------------------------
+    c2 = build(2, "cx q[0],q[1];\nrz(0.3) q[0];\n")
+    eng = Engine(c2, k=2, r=5, seed=0)
+    cx = next(j for j in eng.G if eng.G.nodes[j]["op"].name == "cx")
+    eng.occupy(0, "hold-thing", None, kind="hold", owner=None)   # operand 1
+    eng.occupy(1, "busy-gate", 4, kind="gate")                   # operand 2
+    try:
+        ex._do_run(eng, Run(cx))
+        raise AssertionError("Run accepted on a busy operand")
+    except AssertionError:
+        pass
+    assert eng.status[0] is not None and eng.status[0].op == "hold-thing", \
+        "a REJECTED action released the first operand's reservation"
+
+    # -- 4: mode / readiness / job validation ------------------------------
+    eng = Engine(build(1, "rz(0.3) q[0];\n"), k=2, r=5, seed=0)
+    eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = \
+        HOLDING, 0.3, (0, 1)
+    eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
+    for bad in (Inject(0, "banana", 0, None),      # unknown mode
+                Inject(99, "standard", 0, None),   # not a rotation
+                Prep(1, 0.5, (999, 1)),            # job for nothing
+                Prep(1, float("nan"), (0, 1)),     # bad angle
+                Discard(9)):                       # site out of range
+        try:
+            ex._apply(eng, bad)
+            raise AssertionError(f"accepted invalid action {bad!r}")
+        except AssertionError as e:
+            if "accepted invalid" in str(e):
+                raise
+    eng2 = Engine(build(1, "rz(0.3) q[0];\nh q[0];\n"), k=2, r=5, seed=0)
+    h = next(j for j in eng2.G if eng2.G.nodes[j]["op"].name == "h")
+    try:
+        ex._do_run(eng2, Run(h))                   # h is NOT ready
+        raise AssertionError("unready node accepted")
+    except AssertionError as e:
+        assert "not ready" in str(e)
+
+    # -- 5: invalid parameters raise ---------------------------------------
+    for kw in (dict(r=-1), dict(r=0), dict(k=-2), dict(max_rounds=0),
+               dict(clifford_atol=-1)):
+        try:
+            go(build(1, "rz(0.3) q[0];\n"), **{"k": 2, "r": 17, **kw})
+            raise AssertionError(f"accepted invalid parameters {kw}")
+        except ValueError:
+            pass
+
+    # -- 6: completion exactly at the limit is accepted --------------------
+    probe = go(build(1, "h q[0];\nh q[0];\n"), k=0, r=5, seed=0)
+    need = probe.total_rounds                      # the natural finish round
+    ok = go(build(1, "h q[0];\nh q[0];\n"), k=0, r=5, seed=0, max_rounds=need)
+    assert ok.total_rounds == need, "fencepost: exact-limit completion rejected"
+    try:
+        go(build(1, "h q[0];\nh q[0];\n"), k=0, r=5, seed=0,
+           max_rounds=need - 1)
+        raise AssertionError("completed under an insufficient limit")
+    except RuntimeError:
+        pass
     CASES_INC()
 
 

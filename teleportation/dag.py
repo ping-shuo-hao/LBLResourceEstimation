@@ -289,12 +289,15 @@ class GateDAG(DAG):
     ``wire=True`` uses the standard shared-qubit dependency rule instead of
     exact commutation."""
 
-    def __init__(self, src, wire=False):
+    def __init__(self, src, wire=False, atol=None):
+        # ``atol`` reaches the parser's identity-drop test (see parse_qasm);
+        # pass the run's clifford_atol so parsing and simulation share ONE
+        # tolerance. None -> the global default in angles.CLIFFORD_ATOL.
         self.wire = wire
         if isinstance(src, (str, Path)):
             p = Path(src)
             text = p.read_text() if "\n" not in str(src) and p.exists() else str(src)
-            nodes = parse_qasm(text)
+            nodes = parse_qasm(text, atol=atol)
         else:
             nodes = [nd if isinstance(nd, GateNode) else GateNode(*nd)
                      for nd in src]
@@ -318,14 +321,27 @@ class GateDAG(DAG):
         return G
 
 
-def parse_qasm(text):
+def parse_qasm(text, atol=None):
     """QASM (2.0 subset) -> list of ``GateNode`` for GateDAG. Supports
     multiple qregs (flattened with offsets), the 1q/2q Clifford+T+rz gate set
     (p/u1 are rz aliases); an original-circuit ``measure q[i] -> c[j]``
     becomes an ``m_z`` node (Z-basis, needs no magic — the simulators record
     it without sampling an outcome, and it is distinct from the gadget
     ``measure`` nodes they insert); comments, barrier and creg are skipped;
-    anything else raises."""
+    anything else raises.
+
+    ``atol`` governs the ONE thing the parser may drop: an ``rz`` whose angle
+    is a multiple of 2*pi (a global phase, i.e. the identity). Like every
+    tolerance in this pipeline it is in units of pi/2 and defaults to the
+    single policy in ``angles.CLIFFORD_ATOL``; pass the same value you pass
+    to the simulator. It used to be a hard-coded 1e-9 radians, which
+    silently deleted small nonzero rotations even when a run was asked for
+    ``clifford_atol=0`` — an angle error of 8e-10 became a resource error of
+    whole gadgets (reviewer finding, 2026-09-22). With ``atol=0`` only the
+    exact identity is dropped."""
+    if atol is None:
+        from teleportation.GateModel.Design import angles
+        atol = angles.CLIFFORD_ATOL
     src = " ".join(line.split("//")[0] for line in text.splitlines())
     regs, ops, nq = {}, [], 0
     for stmt in src.split(";"):
@@ -358,7 +374,7 @@ def parse_qasm(text):
         theta = None
         if name == "rz":
             theta = float(eval(expr, {"__builtins__": {}}, {"pi": math.pi}))
-            if abs(math.remainder(theta, 2 * math.pi)) < 1e-9:
-                continue                         # global phase
+            if abs(math.remainder(theta, 2 * math.pi)) <= atol * (math.pi / 2):
+                continue                         # global phase (identity)
         ops.append(GateNode(name, qubits, theta))
     return ops

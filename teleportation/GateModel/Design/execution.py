@@ -50,7 +50,8 @@ import itertools
 import math
 import random
 from collections import namedtuple
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
+from types import MappingProxyType
 from pathlib import Path
 from typing import Optional
 
@@ -169,6 +170,30 @@ class Site:
 # the read-only view handed to a scheduler
 # ---------------------------------------------------------------------------
 
+class _ReadOnlyDAG:
+    """The graph facts a scheduler may consult, and no mutation surface.
+
+    `view.dag` used to hand out the live networkx graph, so a scheduler
+    could execute/insert/remove nodes without an Action (reviewer finding,
+    2026-09-22). This facade exposes exactly what the shipped policies
+    read: the front (as a frozenset copy), membership, and in-degree.
+    """
+
+    __slots__ = ("_g",)
+
+    def __init__(self, g):
+        object.__setattr__(self, "_g", g)
+
+    @property
+    def front(self):             return frozenset(self._g.front)
+    def __contains__(self, j):   return j in self._g
+    def in_degree(self, j):      return self._g.in_degree(j)
+    def number_of_nodes(self):   return self._g.number_of_nodes()
+
+    def __setattr__(self, *_):
+        raise AttributeError("read-only view")
+
+
 class ExecView:
     """Everything a scheduler may look at, and nothing it may change.
 
@@ -201,9 +226,12 @@ class ExecView:
 
     # -- graph --------------------------------------------------------------
     @property
-    def dag(self):               return self._e.G
+    def dag(self):               return _ReadOnlyDAG(self._e.G)
     def ready(self):             return self._e.G.ready()
-    def op_of(self, j):          return self._e.G.nodes[j]["op"]
+    def op_of(self, j):
+        # a copy: GateNode is mutable, and a scheduler editing op.qubits
+        # through the view would be a silent state change
+        return _dc_replace(self._e.G.nodes[j]["op"])
 
     # -- qubits -------------------------------------------------------------
     def busy(self, q):
@@ -215,7 +243,9 @@ class ExecView:
         interface disagreement a reviewer flagged (2026-09-22)."""
         return self._e.status[q] is not None
 
-    def status(self, q):         return self._e.status[q]
+    def status(self, q):
+        b = self._e.status[q]
+        return None if b is None else _dc_replace(b)     # copy, not handle
 
     def _available(self, q):
         """Free, or holding something this qubit's own next operation will
@@ -230,9 +260,38 @@ class ExecView:
 
     # -- ancillas -----------------------------------------------------------
     @property
-    def sites(self):             return tuple(self._e.sites)
+    def sites(self):             return tuple(_dc_replace(s) for s in self._e.sites)
     def free_sites(self):
         return [i for i, s in enumerate(self._e.sites) if s.role == FREE]
+    def ancilla_busy(self):
+        """User-spec occupancy list (2026-09-22): ``busy[i]`` is True iff
+        ancilla ``i`` is anything but free. By the a11 invariant this is
+        also exactly "has a status entry"."""
+        return [s.role != FREE for s in self._e.sites]
+
+    def ancilla_status(self):
+        """User-spec detail list: for each ancilla, ``None`` when free,
+        otherwise what it is doing -- ``"producing"`` (preparing a state),
+        ``"holding"`` (state matured, waiting to be consumed),
+        ``"injecting"`` (committed to / consumed by an injection), or
+        ``"discarding"`` (the one-round Discard; a small extension of the
+        user's three-value enum so that round is not mislabelled). The
+        discard precondition is exactly: status in ("producing",
+        "holding")."""
+        out = []
+        for i, s in enumerate(self._e.sites):
+            if s.role == FREE:
+                out.append(None)
+            elif s.role == PREPARING:
+                out.append("producing")
+            elif s.role == HOLDING:
+                out.append("holding")
+            else:
+                b = self._e.status[self._e.n + i]
+                out.append("discarding" if b is not None
+                           and b.kind == "discard" else "injecting")
+        return out
+
     def sites_for(self, job):
         return [i for i, s in enumerate(self._e.sites)
                 if s.job == job and s.role in (PREPARING, HOLDING)]
@@ -242,7 +301,10 @@ class ExecView:
 
     # -- rotations ----------------------------------------------------------
     @property
-    def gadgets(self):           return self._e.gad
+    def gadgets(self):
+        # read-only views of live records: iteration and reads work as
+        # before, assignment through the proxy raises TypeError
+        return {j: MappingProxyType(g) for j, g in self._e.gad.items()}
     def pending_rotations(self):
         """Ready DAG nodes that still need a mode decision."""
         return [j for j in self._e.G.ready()
@@ -287,7 +349,19 @@ class Engine:
 
     def __init__(self, circuit, k, r, d_factory=17, p=1e-3, seed=0,
                  clifford_atol=CLIFFORD_ATOL):
-        tmpl = GateDAG(circuit)
+        # Reject nonsense before it becomes a nonsense result: r=-1 used to
+        # return cycles=-18 with an empty history (reviewer finding,
+        # 2026-09-22) rather than fail.
+        if not (isinstance(r, int) and r >= 1):
+            raise ValueError(f"r must be a positive integer, got {r!r}")
+        if not (isinstance(k, int) and k >= 0):
+            raise ValueError(f"k must be a non-negative integer, got {k!r}")
+        if not (clifford_atol >= 0):
+            raise ValueError(f"clifford_atol must be >= 0, got {clifford_atol!r}")
+        # the run's tolerance reaches the PARSER too: parsing and simulation
+        # share one threshold, so clifford_atol=0 keeps every nonzero
+        # rotation (the parser used to delete them with its own 1e-9)
+        tmpl = GateDAG(circuit, atol=clifford_atol)
         self.G = tmpl.instance()
         self.n = 1 + max((q for nd in tmpl.nodes for q in nd.qubits),
                          default=-1)
@@ -499,9 +573,22 @@ def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
     Steps 1 and 2 are the engine's alone -- a scheduler never learns an
     outcome, it only sees the state that outcome produced.
     """
+    if not (isinstance(max_rounds, int) and max_rounds >= 1):
+        raise ValueError(f"max_rounds must be a positive integer, "
+                         f"got {max_rounds!r}")
     eng = Engine(circuit, k, r, d_factory, p, seed, clifford_atol)
     view = ExecView(eng)
     G = eng.G
+
+    def complete():
+        # No work left and nothing running. Sites still holding a state do
+        # NOT keep the run alive -- a state prepared for a correction that
+        # never happened is simply unused.
+        return (not G.number_of_nodes()
+                and all(g["phase"] in ("done", "closing")
+                        for g in eng.gad.values())
+                and not any(b is not None and b.kind not in ("hold",)
+                            for b in eng.status))
 
     for t in range(max_rounds):
         eng.t = t
@@ -512,13 +599,7 @@ def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
         # ---- 2. stalled gadgets ---------------------------------------------
         _interpret(eng)
 
-        # Done when there is no work left and nothing is running. Sites still
-        # holding a state do NOT keep the run alive -- a state prepared for a
-        # correction that never happened is simply unused.
-        if not G.number_of_nodes() and \
-                all(g["phase"] in ("done", "closing") for g in eng.gad.values()) \
-                and not any(b is not None and b.kind not in ("hold",)
-                            for b in eng.status):
+        if complete():
             break
 
         # ---- 3. scheduling ---------------------------------------------------
@@ -531,10 +612,20 @@ def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
             if b is not None and b.timed:
                 b.remaining -= 1
     else:
-        raise RuntimeError(
-            f"runaway execution at round {max_rounds}: "
-            f"{G.number_of_nodes()} nodes left, "
-            f"{sum(1 for s in eng.status if s)} qubits busy")
+        # A run whose last operation occupies round max_rounds-1 can only be
+        # OBSERVED complete in iteration max_rounds, which range() never
+        # reaches -- so a run finishing exactly at the limit was rejected
+        # (reviewer finding, 2026-09-22: completes with max_rounds=26,
+        # raises with 25). One final retire/interpret pass, with no
+        # scheduling and no tick, closes the fencepost.
+        eng.t = max_rounds
+        _retire(eng)
+        _interpret(eng)
+        if not complete():
+            raise RuntimeError(
+                f"runaway execution at round {max_rounds}: "
+                f"{G.number_of_nodes()} nodes left, "
+                f"{sum(1 for s in eng.status if s)} qubits busy")
 
     return _finish(eng)
 
@@ -839,12 +930,20 @@ def _apply(eng, act):
     elif isinstance(act, Discard):
         # The scheduler-issued trigger of the ONE discard path; racing
         # losers reach the same function from _prep_done. See _discard_site.
+        assert 0 <= act.site < eng.k, f"Discard: site {act.site} out of range"
         _discard_site(eng, act.site, "reclaim")
     else:
         raise TypeError(f"unknown action {act!r}")
 
 
 def _do_prep(eng, act):
+    assert 0 <= act.site < eng.k, f"Prep: site {act.site} out of range"
+    # a Prep must serve a REAL gadget's current rung -- an invented job
+    # would mature into a hold no measurement or discard ever clears
+    # (reviewer finding, 2026-09-22: orphan holding site past termination)
+    assert (isinstance(act.job, tuple) and len(act.job) == 2
+            and act.job[0] in eng.gad), f"Prep: bogus job {act.job!r}"
+    assert math.isfinite(act.theta), f"Prep: bad angle {act.theta!r}"
     site = eng.sites[act.site]
     assert site.role == FREE, f"site {act.site} is {site.role}"
     trace = eng.fac.sample_prepare_trace(act.theta)
@@ -857,30 +956,43 @@ def _do_prep(eng, act):
 
 def _do_run(eng, act):
     """Start a ready DAG operation. One logical cycle, every qubit it acts on
-    occupied for the whole of it."""
+    occupied for the whole of it.
+
+    VALIDATE-THEN-MUTATE, in that order. An invalid action must change
+    nothing: the old code released the first operand's reservation and only
+    then discovered the second operand was busy, so the assertion fired
+    against a run whose state the rejected action had already mutated
+    (reviewer finding, 2026-09-22). All checks now precede all writes.
+    """
     G, j = eng.G, act.node
+    assert j in G, f"Run({j}): no such node"
+    assert j in G.front, f"Run({j}): node is not ready (front={sorted(G.front)[:8]})"
     op = G.nodes[j]["op"]
     qs = op.qubits
-    # Hand over anything this wire was holding for exactly this moment: a
-    # matured resource state, a host waiting between rungs, or a reserved
-    # patch. Hand-over is OWNER-GATED: a hold/wait entry that names a gadget
-    # may only be consumed by that gadget's own operations, so "reserved"
-    # means reserved -- a foreign op on the same wire fails loudly instead
-    # of quietly stealing the patch.
     who = _node_owner(eng, j)
+
+    # ---- phase 1: validate everything ------------------------------------
     for q in qs:
         b = eng.status[q]
-        if b is not None and b.kind in ("hold", "wait"):
-            assert b.owner is None or b.owner == who, \
-                f"{op.name} (gadget {who}) tried to consume qubit {q}, " \
-                f"which is reserved for gadget {b.owner}"
+        if b is None:
+            continue
+        # Hand-over is OWNER-GATED: a hold/wait entry that names a gadget
+        # may only be consumed by that gadget's own operations, so
+        # "reserved" means reserved.
+        assert b.kind in ("hold", "wait"), \
+            f"scheduler started {op.name} on a busy qubit {q} ({b.op!r})"
+        assert b.owner is None or b.owner == who, \
+            f"{op.name} (gadget {who}) tried to consume qubit {q}, " \
+            f"which is reserved for gadget {b.owner}"
+
+    # ---- phase 2: mutate --------------------------------------------------
+    for q in qs:
+        b = eng.status[q]
+        if b is not None:
             eng.release(q)
             i = q - eng.n
             if 0 <= i < eng.k and eng.sites[i].role == HOLDING:
                 eng.sites[i].role = IN_USE
-    assert all(eng.status[q] is None for q in qs), \
-        f"scheduler started {op.name} on a busy qubit " \
-        f"({[(q, eng.status[q]) for q in qs if eng.status[q]]})"
     meas = None
     kind = "gate"
     owner = None
@@ -941,14 +1053,28 @@ def _label_for(eng, op, j):
 
 
 def _do_inject(eng, act):
+    assert act.mode in ("standard", "parallel", "rung"), \
+        f"unknown injection mode {act.mode!r}"       # was silently 'standard'
+    assert act.node in eng.gad, f"Inject({act.node}): not a rotation"
+    assert 0 <= act.site < eng.k, f"Inject: site {act.site} out of range"
     g = eng.gad[act.node]
     site = eng.sites[act.site]
     assert site.role == HOLDING, f"injecting from a {site.role} site"
+    assert site.job == (act.node, g["rung"]), \
+        f"site {act.site} holds {site.job}, not this gadget's " \
+        f"({act.node}, {g['rung']})"
     if act.mode == "rung":
         # a parallel ladder continuing on the host it already owns: only the
         # rung ops are added, the host and the data wire are untouched.
         assert g["mode"] == "parallel" and g["phase"] == "need_state"
         Gadgets.next_rung(eng, act.node, act.site)
+        # The state is COMMITTED the moment this action is accepted, so the
+        # site is in_use from here -- not from when the CX starts. Leaving
+        # it `holding` through that window made a committed state
+        # discardable (reviewer finding, 2026-09-22): a Discard would have
+        # been accepted, and the rung's CX would later have run against a
+        # freed patch. The hold entry stays for the CX's hand-over.
+        site.role = IN_USE
         g["phase"] = "running"
         return
     held = eng.status[eng.aq(act.site)]

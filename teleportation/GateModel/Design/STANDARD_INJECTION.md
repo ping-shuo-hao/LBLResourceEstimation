@@ -22,7 +22,7 @@ there for what each archived file was and why you might come back for it).
 | `execution.py` | **the engine.** Owns all mutable state: the clock, the per-qubit status list, the mutable DAG, the ancilla pool, the Pauli frame, measurement sampling. Takes commands and changes state — it never plans anything. Also defines the action vocabulary and the output types `Record` / `ExecResult`. |
 | `preparation.py` | **resource-state generation planning**, shared by both schedulers: `demand()` + `plan_preparation()`. Planning code, so it lives outside the engine; like a scheduler it only reads the view and returns actions. |
 | `scheduler_baseline.py` | **the standard-injection policy.** Reads a view, returns actions. ~90 lines; the whole baseline "algorithm" is `BaselineScheduler.decide()`. |
-| `test_execution.py` | 217 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
+| `test_execution.py` | 229 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
 | `angles.py` | the single angle-classification policy (`clifford` / `tlike` / `general`), one tolerance knob. Nothing else may own a threshold. |
 | `Gate_tracking.py` | compile pass: criterion sets `f_i`, frame labels, t-like decomposition (`sign`, `cliff_k`). |
 | `rz_factory.py` | RESCQ-port resource-state factory: stochastic preparation durations. |
@@ -113,7 +113,9 @@ These are the design decisions everything else follows from (user-specified,
 ```
 
 The point of the split: a scheduler holds **no handle that can mutate state**
-(`b01`), and the engine **asserts** rather than silently overwriting if a scheduler
+(`b01` probes this by attempted mutation: `sites`/`status`/`op_of` return copies,
+`gadgets` returns read-only proxies, `dag` a facade exposing only front,
+membership and in-degree), and the engine **asserts** rather than silently overwriting if a scheduler
 requests a busy qubit (`b02`). So any bad run is attributable either to an action the
 scheduler returned or to the engine's handling of it — and the two are testable
 apart.
@@ -123,7 +125,7 @@ apart.
 | action | fields | meaning | when legal |
 |---|---|---|---|
 | `Prep` | `site, theta, job` | start preparing `|m_θ⟩` on ancilla `site` for `job` | any syndrome round; site must be `free` |
-| `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10) |
+| `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10); the node must be in the front — unready nodes are refused |
 | `Inject` | `node, mode, site, host` | expand rotation `node` in `mode`, consuming the held state on `site`. Baseline always passes `mode="standard"`, `host=None` | cycle boundaries; site must be `holding` |
 | `Discard` | `site` | discard a site's state: the patch spends a one-round `Discard` record (role `in_use`) and rejoins the pool the **next** round | site must be `preparing` or `holding` — an `in_use` state is committed to its injection and exits only through its measurement. Issued by the preparation policy's reclaim (§6); racing losers get the same treatment from the engine itself |
 
@@ -136,6 +138,9 @@ one gate's completion to reclaim the other gate's state. Asserted by `a04`.
 What a scheduler may consult:
 
 - clock: `t`, `r`, `cycle`, `boundary` (True on a cycle boundary);
+- ancillas, user-spec lists: `ancilla_busy()` (occupancy booleans) and
+  `ancilla_status()` (`None` / `"producing"` / `"holding"` / `"injecting"` /
+  `"discarding"` — the discard precondition is exactly status ∈ {producing, holding});
 - sizes: `n`, `k`, `aq(i)` (ancilla i's global qubit index `n+i`);
 - graph: `dag` (the live instance), `ready()`, `op_of(j)`;
 - qubits: `busy(q)` and `free_qubits(qs)` answer **different questions**. `busy(q)`
@@ -404,7 +409,12 @@ bits (`random.Random(seed ^ 0xBA5E11E)`). Same circuit + same scheduler + same s
 ## 10. Output format
 
 `run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0, max_rounds=4_000_000,
-clifford_atol=1e-9)` → `ExecResult`:
+clifford_atol=1e-9)` → `ExecResult`. `clifford_atol` governs the QASM **parser**
+too (the identity-drop test in `parse_qasm`): parsing and simulation share one
+threshold, so `clifford_atol=0` keeps every nonzero rotation — the parser's own
+hard-coded 1e-9 once deleted an `rz(8e-10)` that the run had asked to keep.
+Invalid parameters (`r < 1`, `k < 0`, `max_rounds < 1`, negative atol) raise
+`ValueError`; a run completing exactly at `max_rounds` is accepted. Fields:
 
 | field | meaning |
 |---|---|
@@ -443,7 +453,7 @@ triggered by the scheduler's `Discard` action; key present once one occurs),
 
 ```bash
 # the verification gate — run after ANY engine/scheduler change
-python teleportation/GateModel/Design/test_execution.py   # 217 cases, ALL PASSED
+python teleportation/GateModel/Design/test_execution.py   # 229 cases, ALL PASSED
 
 # a quick run
 python - <<'EOF'
@@ -467,7 +477,9 @@ mid-cycle · `a13` the reclaim is a discard, same one-round mechanics (and the s
 still terminates) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
 op cannot consume a reserved patch · `b05` a discard may only hit a `preparing` or
-`holding` site · plus 40 fuzz
+`holding` site · `b06` the 2026-09-22 external audit, one scenario per finding
+(parser threshold, rung-window discard, rejected-action atomicity, action and
+parameter validation, the max_rounds fencepost) · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 
 **Writing a new scheduler** is the intended extension path: implement
