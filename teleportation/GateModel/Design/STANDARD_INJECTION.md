@@ -423,7 +423,9 @@ clifford_atol=1e-9)` → `ExecResult`:
   non-measurement op. Available, by definition, at the end of the measuring cycle.
 
 `stats`: `preps`, `std_rungs`, `par_rungs`, `par_grants`, `corrections`,
-`racing_resets`, `frame_stall_rounds`, plus:
+`racing_resets` (discards triggered by losing a race), `reclaims` (discards
+triggered by the scheduler's `Discard` action; key present once one occurs),
+`frame_stall_rounds`, plus:
 
 - `bits` — `list[BitEvent]`: every drawn bit with round, node, kind
   (`rung`/`tlike`/`foldback`), the criterion parity at decision time, and the
@@ -476,7 +478,7 @@ cheap correctness check available here.
 
 ## 12. Invariants and pitfalls — mistakes already made once
 
-1. **Release the DAG node *and* the status entry.** "The wire is held" is two facts
+1. **Free the DAG node *and* the status entry together.** "The wire is held" is two facts
    (graph + status list). `_free_wire` exists because dropping only the `Idle` node
    left the status entry behind and blocked the wire forever.
 2. **Fire completion hooks against a settled state.** The two-pass `_retire` (§4).
