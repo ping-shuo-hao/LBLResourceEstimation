@@ -16,9 +16,23 @@ were rewritten at the move and every module was import-checked. That matters
 because this code, not the new engine, produced every published number, and
 `../Experiments/` still points here.
 
-`../Design/MOVED.md` says what each file was and why you might want it back.
-The one most likely to return is `hybrid_planner.py`: the new
-`HybridScheduler` is not wired to the offline analysis yet.
+What each file was, and why you might come back for it:
+
+| file | what it was | why you might return |
+|---|---|---|
+| `hybrid_simulation.py` | previous hybrid simulator | **owns every published number** (20.4% at k=48, adders-as-control, distance sweep) |
+| `baseline_simulation.py` | previous blocking baseline | the control arm those numbers are measured against |
+| `simulation.py` | pure non-blocking arm | third arm of the 3-way comparison; never ported to explicit bits, so optimistic |
+| `hybrid_planner.py` | **the offline analysis** | **most likely to return** — the new `HybridScheduler` still uses a `k−2` placeholder budget instead of it |
+| `baseline_scheduling.py` | ALAP scores, demand cascade, racing cap | the old demand ordering; `plan_preparation` solves it differently |
+| `rz_layer_balance.py` | balanced layering / demand shaping | the `cascade="balanced-large"` regime switch |
+| `test_hybrid.py` | 492-case suite for the old simulators | scenario list encodes reviewer-found bugs (s19 benign, s21 semantics, s22 outcomes, s23 lifetime) |
+| `SUMMARY.md` | 29-round research log | the only narrative record of every strategy tried |
+| `HANDOFF.md` / `.html` | old handoff document | source of the published artifact (claude.ai/code/artifact/6d5e7b93-…), which still describes the OLD engine and needs rewriting before reuse |
+
+Also stale on purpose: `../Experiments/` still measures these archived
+simulators (imports repointed here so the published numbers stay
+reproducible); it does not yet measure the new engine.
 
 ## Everything else — not maintained, not runnable
 

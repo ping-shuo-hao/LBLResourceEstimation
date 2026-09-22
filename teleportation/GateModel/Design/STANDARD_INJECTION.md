@@ -10,7 +10,8 @@ do not make them again.
 Scope: the **standard (blocking) injection** arm — the model, the scheduler, the
 engine, and their contract. The parallel/hybrid mode shares the same engine and is
 mentioned only where you need it to delimit standard behaviour. The pre-2026-09-21
-runtime this replaced lives in `../old_code/pre_execution_engine/` (see `MOVED.md`).
+runtime this replaced lives in `../old_code/pre_execution_engine/` (see the README
+there for what each archived file was and why you might come back for it).
 
 ---
 
