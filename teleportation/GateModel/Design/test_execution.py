@@ -375,6 +375,14 @@ def a11_allocation_and_occupancy_agree():
                     b = eng.status[q]
                     if b is not None and b.timed:
                         b.remaining -= 1
+            # Leak check: every site must be FREE at termination. A site
+            # leaves the pool only through its consuming measurement or a
+            # reset (racing loser / reclaim), so nothing may still own one
+            # after all gadgets are done -- a leftover hold would be a state
+            # for a dead job that no path can ever free.
+            assert all(s_.role == FREE for s_ in eng.sites), \
+                f"leaked sites at termination: " \
+                f"{[(i, s_.role, s_.job) for i, s_ in enumerate(eng.sites) if s_.role != FREE]}"
             CASES_INC()
 
 
