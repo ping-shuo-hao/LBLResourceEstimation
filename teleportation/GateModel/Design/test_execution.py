@@ -279,6 +279,58 @@ def a09_circuit_ops_start_on_cycle_boundaries():
         CASES_INC()
 
 
+def a10_a_bound_host_is_never_idle_or_grabbable():
+    """A host bound to a parallel gadget stays occupied for the gadget's whole
+    life, and is never offered to another one.
+
+    This is the invariant that makes the parallel mode safe, and it is easy to
+    break subtly. It did break: `_gate_done` decides what a wire does next by
+    testing whether it is free, and it used to run while the operation's other
+    qubit was still occupied -- so for `CX(host, resource)` the host was left
+    unoccupied whenever its index was the higher of the two. The site role
+    still protected it from being reassigned, so nothing crashed and no result
+    moved; the host simply read as Idle for the whole measurement. Timing
+    traces cannot catch that, which is why it is asserted directly."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\nrz(0.5) q[0];\nh q[0];\n")
+    idle_rounds = grabbable = seen_parallel = 0
+    for seed in range(8):
+        eng = Engine(c, k=6, r=17, seed=seed)
+        view, sch = ExecView(eng), HybridScheduler(h_max=3)
+        for t in range(8000):
+            eng.t = t
+            ex._retire(eng)
+            ex._interpret(eng)
+            for j, g in eng.gad.items():
+                if g["mode"] != "parallel" or g["host"] is None:
+                    continue
+                if g["phase"] not in ("running", "await", "need_state",
+                                      "folding"):
+                    continue
+                seen_parallel += 1
+                h, site = eng.aq(g["host"]), eng.sites[g["host"]]
+                b = eng.status[h]
+                if b is None:
+                    idle_rounds += 1
+                if site.role == FREE or h in [view.aq(i)
+                                              for i in view.free_sites()]:
+                    grabbable += 1
+            if not eng.G.number_of_nodes() and not any(
+                    b for b in eng.status if b and b.kind != "hold"):
+                break
+            for a in (sch.decide(view) or ()):
+                ex._apply(eng, a)
+            for q in range(eng.n + eng.k):
+                b = eng.status[q]
+                if b is not None and b.timed:
+                    b.remaining -= 1
+        CASES_INC()
+    assert seen_parallel, "no parallel gadget was exercised"
+    assert grabbable == 0, \
+        f"a bound host was offered to the pool on {grabbable} rounds"
+    assert idle_rounds == 0, \
+        f"a bound host had no status entry on {idle_rounds} rounds"
+
+
 # ---------------------------------------------------------------------------
 # B. the scheduler/simulator contract
 # ---------------------------------------------------------------------------
@@ -367,8 +419,11 @@ def fuzz(n=40):
                 assert rec.outcome is None
 
 
+import re as _re
+# match a01.., a10.., b01.. -- NOT just a0*/b0*, or the tenth scenario in a
+# group is silently never run (which is exactly what happened to a10).
 GROUPS = [v for n, v in sorted(globals().items())
-          if (n.startswith("a0") or n.startswith("b0")) and callable(v)]
+          if _re.match(r"^[ab]\d\d_", n) and callable(v)]
 
 
 def main():

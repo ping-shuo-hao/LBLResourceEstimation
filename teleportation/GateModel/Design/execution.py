@@ -527,24 +527,38 @@ def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
 
 
 def _retire(eng):
-    """Complete every operation whose remaining time has gone negative."""
-    done_nodes = set()
+    """Complete every operation whose remaining time has gone negative.
+
+    In two passes, and the split matters. A two-qubit operation has an entry
+    on each of its qubits, and the hooks in `_gate_done` decide what a wire
+    does NEXT by checking whether it is free. Firing those hooks while the
+    operation's other qubit is still occupied makes the answer depend on
+    which index the loop reached first: with `CX(host, resource)` the host
+    was left unoccupied whenever its index happened to be the higher of the
+    two, so a bound host looked idle to the scheduler mid-ladder. Release
+    everything first, then fire the hooks against a settled state.
+    """
+    done_nodes, measured = [], []
     for q in range(eng.n + eng.k):
         b = eng.status[q]
         if b is None or not b.timed or b.remaining >= 0:
             continue
-        kind = b.kind
-        if kind == "prep":
+        if b.kind == "prep":
             _prep_done(eng, q, b)
-        elif kind == "meas":
-            _meas_done(eng, q, b)
-        else:                                   # ordinary DAG operation
+        elif b.kind == "meas":
+            measured.append((q, b))             # handled after the gates
+        else:
             eng.release(q)
-            if b.node is not None and b.node not in done_nodes:
-                done_nodes.add(b.node)
-                if b.node in eng.G:
-                    eng.G.execute(b.node)
-                _gate_done(eng, b.node)
+            if b.node is not None:
+                done_nodes.append(b.node)
+
+    for node in dict.fromkeys(done_nodes):      # de-duplicated, in order
+        if node in eng.G:
+            eng.G.execute(node)
+        _gate_done(eng, node)
+
+    for q, b in measured:
+        _meas_done(eng, q, b)
 
 
 def _prep_done(eng, q, b):
@@ -850,6 +864,12 @@ def _do_inject(eng, act):
         host = eng.sites[act.host]
         assert host.role == FREE, f"host site is {host.role}"
         host.role, host.job = IN_USE, (act.node, "host")
+        # Occupy it from the moment it is bound, not from when the opening CX
+        # runs. The site role already stops another gadget taking it, so this
+        # is about the record telling the truth: a reserved host is waiting,
+        # not idle.
+        eng.occupy(eng.aq(act.host), "waiting to host rotation", None,
+                   kind="wait")
         Gadgets.expand_parallel(eng, act.node, act.site, act.host)
         eng.stats["par_grants"] += 1
     else:
