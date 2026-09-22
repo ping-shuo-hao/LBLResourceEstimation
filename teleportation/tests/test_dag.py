@@ -120,10 +120,17 @@ def g6_parser():
         rz(2*pi) a[0];
         measure a[0] -> c[0];
     """)
+    # THE PARSER PRUNES NOTHING (user decision, 2026-09-22): rz(2*pi) is a
+    # node like any other. Classification is the simulation's job -- here it
+    # merely reads as needs_magic=False (Clifford), never as deleted. The
+    # parser used to drop it as "global phase", and the same hard-coded
+    # threshold silently deleted small NONZERO rotations.
     assert ops == [GateNode("h", (0,)), GateNode("cx", (1, 2)),
                    GateNode("rz", (3,), math.pi / 8),
-                   GateNode("m_z", (0,))]        # offsets; rz(2pi) dropped;
-    assert [nd.needs_magic for nd in ops] == [False, False, True, False]
+                   GateNode("rz", (0,), 2 * math.pi),
+                   GateNode("m_z", (0,))]        # register offsets
+    assert [nd.needs_magic for nd in ops] == [False, False, True, False,
+                                              False]
     for bad in ("ccx q[0], q[1], q[2];", "h q;"):
         try:
             parse_qasm("qreg q[3]; " + bad)

@@ -289,15 +289,12 @@ class GateDAG(DAG):
     ``wire=True`` uses the standard shared-qubit dependency rule instead of
     exact commutation."""
 
-    def __init__(self, src, wire=False, atol=None):
-        # ``atol`` reaches the parser's identity-drop test (see parse_qasm);
-        # pass the run's clifford_atol so parsing and simulation share ONE
-        # tolerance. None -> the global default in angles.CLIFFORD_ATOL.
+    def __init__(self, src, wire=False):
         self.wire = wire
         if isinstance(src, (str, Path)):
             p = Path(src)
             text = p.read_text() if "\n" not in str(src) and p.exists() else str(src)
-            nodes = parse_qasm(text, atol=atol)
+            nodes = parse_qasm(text)
         else:
             nodes = [nd if isinstance(nd, GateNode) else GateNode(*nd)
                      for nd in src]
@@ -321,7 +318,7 @@ class GateDAG(DAG):
         return G
 
 
-def parse_qasm(text, atol=None):
+def parse_qasm(text):
     """QASM (2.0 subset) -> list of ``GateNode`` for GateDAG. Supports
     multiple qregs (flattened with offsets), the 1q/2q Clifford+T+rz gate set
     (p/u1 are rz aliases); an original-circuit ``measure q[i] -> c[j]``
@@ -330,18 +327,15 @@ def parse_qasm(text, atol=None):
     ``measure`` nodes they insert); comments, barrier and creg are skipped;
     anything else raises.
 
-    ``atol`` governs the ONE thing the parser may drop: an ``rz`` whose angle
-    is a multiple of 2*pi (a global phase, i.e. the identity). Like every
-    tolerance in this pipeline it is in units of pi/2 and defaults to the
-    single policy in ``angles.CLIFFORD_ATOL``; pass the same value you pass
-    to the simulator. It used to be a hard-coded 1e-9 radians, which
-    silently deleted small nonzero rotations even when a run was asked for
-    ``clifford_atol=0`` — an angle error of 8e-10 became a resource error of
-    whole gadgets (reviewer finding, 2026-09-22). With ``atol=0`` only the
-    exact identity is dropped."""
-    if atol is None:
-        from teleportation.GateModel.Design import angles
-        atol = angles.CLIFFORD_ATOL
+    THE PARSER PRUNES NOTHING (user decision, 2026-09-22): every gate in the
+    source becomes a node, identity rotations included. It used to drop any
+    ``rz`` within a hard-coded 1e-9 radians of a multiple of 2*pi as "global
+    phase", which silently deleted small nonzero rotations — an angle error
+    of 8e-10 became a resource error of whole gadgets, and no simulator
+    tolerance could bring the gate back. Deciding what an angle MEANS
+    (Clifford / t-like / general) is the simulation's job, done against the
+    run's own ``clifford_atol`` via the single policy in ``angles``; an
+    rz classified Clifford simply executes as a plain one-cycle gate."""
     src = " ".join(line.split("//")[0] for line in text.splitlines())
     regs, ops, nq = {}, [], 0
     for stmt in src.split(";"):
@@ -374,7 +368,5 @@ def parse_qasm(text, atol=None):
         theta = None
         if name == "rz":
             theta = float(eval(expr, {"__builtins__": {}}, {"pi": math.pi}))
-            if abs(math.remainder(theta, 2 * math.pi)) <= atol * (math.pi / 2):
-                continue                         # global phase (identity)
         ops.append(GateNode(name, qubits, theta))
     return ops

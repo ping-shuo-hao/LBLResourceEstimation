@@ -358,10 +358,13 @@ class Engine:
             raise ValueError(f"k must be a non-negative integer, got {k!r}")
         if not (clifford_atol >= 0):
             raise ValueError(f"clifford_atol must be >= 0, got {clifford_atol!r}")
-        # the run's tolerance reaches the PARSER too: parsing and simulation
-        # share one threshold, so clifford_atol=0 keeps every nonzero
-        # rotation (the parser used to delete them with its own 1e-9)
-        tmpl = GateDAG(circuit, atol=clifford_atol)
+        # The parser prunes NOTHING -- every source gate becomes a node,
+        # identity rotations included. What an angle means (Clifford /
+        # t-like / general) is decided HERE, by compile_frames against this
+        # run's clifford_atol; a Clifford-classified rz runs as a plain
+        # one-cycle gate. (The parser once deleted near-identity rotations
+        # with its own hard-coded 1e-9, unreachable by any run parameter.)
+        tmpl = GateDAG(circuit)
         self.G = tmpl.instance()
         self.n = 1 + max((q for nd in tmpl.nodes for q in nd.qubits),
                          default=-1)

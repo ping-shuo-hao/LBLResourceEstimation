@@ -409,11 +409,12 @@ bits (`random.Random(seed ^ 0xBA5E11E)`). Same circuit + same scheduler + same s
 ## 10. Output format
 
 `run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0, max_rounds=4_000_000,
-clifford_atol=1e-9)` → `ExecResult`. `clifford_atol` governs the QASM **parser**
-too (the identity-drop test in `parse_qasm`): parsing and simulation share one
-threshold, so `clifford_atol=0` keeps every nonzero rotation — the parser's own
-hard-coded 1e-9 once deleted an `rz(8e-10)` that the run had asked to keep.
-Invalid parameters (`r < 1`, `k < 0`, `max_rounds < 1`, negative atol) raise
+clifford_atol=1e-9)` → `ExecResult`. The QASM **parser prunes nothing** — every
+source gate becomes a node, identity rotations included; what an angle *means* is
+decided in the simulation against the run's `clifford_atol`, and a
+Clifford-classified `rz` executes as a plain one-cycle gate. (The parser once
+dropped near-identity rotations with its own hard-coded 1e-9, which silently
+deleted an `rz(8e-10)` no run parameter could bring back.) Invalid parameters (`r < 1`, `k < 0`, `max_rounds < 1`, negative atol) raise
 `ValueError`; a run completing exactly at `max_rounds` is accepted. Fields:
 
 | field | meaning |
@@ -478,8 +479,8 @@ still terminates) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
 op cannot consume a reserved patch · `b05` a discard may only hit a `preparing` or
 `holding` site · `b06` the 2026-09-22 external audit, one scenario per finding
-(parser threshold, rung-window discard, rejected-action atomicity, action and
-parameter validation, the max_rounds fencepost) · plus 40 fuzz
+(the parser prunes nothing, rung-window discard, rejected-action atomicity,
+action and parameter validation, the max_rounds fencepost) · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 
 **Writing a new scheduler** is the intended extension path: implement

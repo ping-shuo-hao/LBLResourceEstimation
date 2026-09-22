@@ -627,11 +627,15 @@ def b05_discard_only_touches_preparing_or_holding():
 def b06_reviewer_audit_2026_09_22():
     """One scenario per finding of the external audit, so none regresses.
 
-    1. The parser's identity-drop threshold follows clifford_atol: at
-       atol=0 a tiny nonzero rotation is KEPT, and QASM and GateNode-list
-       inputs agree exactly (it was a hard-coded 1e-9 that silently deleted
-       the rotation from QASM only -- angle error 8e-10, resource error
-       whole gadgets).
+    1. THE PARSER PRUNES NOTHING (user decision, 2026-09-22): every source
+       gate becomes a node, identity rotations included, so QASM and
+       GateNode-list inputs agree exactly at every tolerance. What an angle
+       means is decided in the SIMULATION against the run's clifford_atol:
+       at atol=0 the tiny rotation is a general gadget (preps > 0); at the
+       default it is Clifford-classified and runs as a plain one-cycle
+       gate -- executed, never deleted. (The parser once dropped any rz
+       within a hard-coded 1e-9 radians of 2*pi: angle error 8e-10,
+       resource error whole gadgets, unreachable by any run parameter.)
     2. A state committed by Inject("rung") is in_use immediately, so the
        committed-but-holding window in which a Discard could truncate a
        ladder is closed. (Discard against a running MZ is b05.)
@@ -646,17 +650,28 @@ def b06_reviewer_audit_2026_09_22():
     """
     from teleportation.dag import GateNode
 
-    # -- 1: parser threshold is the run's threshold ------------------------
+    # -- 1: the parser prunes nothing --------------------------------------
     qasm = build(1, "h q[0];\nrz(8e-10) q[0];\nh q[0];\n")
     nodes = [GateNode("h", (0,)), GateNode("rz", (0,), 8e-10),
              GateNode("h", (0,))]
+    from teleportation.dag import parse_qasm
+    parsed = [nd.name for nd in parse_qasm(qasm)]
+    assert parsed.count("rz") == 1, f"parser pruned the rotation: {parsed}"
+    # even an EXACT identity is kept as a node, not deleted
+    assert [nd.name for nd in parse_qasm(
+        build(1, "h q[0];\nrz(2*pi) q[0];\n"))].count("rz") == 1
+    # meaning is the simulation's decision, against the run's tolerance:
     rq = go(qasm, k=2, r=5, seed=0, clifford_atol=0)
     rn = go(nodes, k=2, r=5, seed=0, clifford_atol=0)
-    assert rq.stats["preps"] > 0, "atol=0 still deletes the rotation"
+    assert rq.stats["preps"] > 0, "atol=0 does not treat it as a rotation"
     assert (rq.total_rounds, rq.stats["preps"]) == \
         (rn.total_rounds, rn.stats["preps"]), "QASM and node list disagree"
     dflt = go(qasm, k=2, r=5, seed=0)
-    assert dflt.stats["preps"] == 0, "default tolerance changed"
+    assert dflt.stats["preps"] == 0, "default classification changed"
+    assert any(rec.operation.startswith("Rz(")
+               for cyc in dflt.history for row in cyc
+               for rec in row.values()), \
+        "Clifford-classified rz was deleted instead of executed"
 
     # -- 2: the rung window is closed --------------------------------------
     c = build(1, "rz(0.3) q[0];\n")
