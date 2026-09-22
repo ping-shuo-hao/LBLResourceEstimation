@@ -92,40 +92,44 @@ def a01_no_speculation():
 
 
 def a02_ancilla_freed_by_measurement():
-    """A site returns to the pool when the measurement consuming it resolves,
-    never on a timer. Driving the engine by hand lets us watch the exact
-    transition."""
-    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
-    eng = Engine(c, k=2, r=17, seed=0)
-    view, sch = ExecView(eng), BaselineScheduler()
-    saw = False
-    for t in range(4000):
-        eng.t = t
-        before = [s.role for s in eng.sites]
-        measuring = [q for q, b in enumerate(eng.status)
-                     if b is not None and b.kind in ("meas", "discard")
-                     and b.remaining < 0]
-        ex._retire(eng)
-        ex._interpret(eng)
-        after = [s.role for s in eng.sites]
-        for i in range(eng.k):
-            if before[i] == IN_USE and after[i] == FREE:
-                assert eng.n + i in measuring, (
-                    f"site {i} was freed at round {t} without a measurement "
-                    "resolving on it")
-                saw = True
-        if not eng.G.number_of_nodes() and not any(
-                b for b in eng.status if b and b.kind != "hold"):
-            break
-        for a in (sch.decide(view) or ()):
-            ex._apply(eng, a)
-        for q in range(eng.n + eng.k):
-            b = eng.status[q]
-            if b is not None and b.timed:
-                b.remaining -= 1
-    global CASES
-    CASES += 1
-    assert saw, "never observed a site being freed by its measurement"
+    """A site returns to the pool only when the measurement consuming it
+    resolves, or through the one-round Discard -- never on any other timer.
+    Driving the engine by hand lets us watch the exact transition. Runs
+    under BOTH schedulers: the hybrid shares the engine and the preparation
+    policy, so its discards must be the same two-trigger, one-function
+    mechanism as the baseline's."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\nrz(0.5) q[0];\n")
+    for mk in (BaselineScheduler, HybridScheduler):
+        saw = False
+        for seed in range(3):
+            eng = Engine(c, k=3, r=17, seed=seed)
+            view, sch = ExecView(eng), mk()
+            for t in range(6000):
+                eng.t = t
+                before = [s.role for s in eng.sites]
+                legal = [q for q, b in enumerate(eng.status)
+                         if b is not None and b.kind in ("meas", "discard")
+                         and b.remaining < 0]
+                ex._retire(eng)
+                ex._interpret(eng)
+                after = [s.role for s in eng.sites]
+                for i in range(eng.k):
+                    if before[i] == IN_USE and after[i] == FREE:
+                        assert eng.n + i in legal, (
+                            f"[{mk.__name__}] site {i} freed at round {t} "
+                            "by neither a measurement nor a Discard")
+                        saw = True
+                if not eng.G.number_of_nodes() and not any(
+                        b for b in eng.status if b and b.kind != "hold"):
+                    break
+                for a in (sch.decide(view) or ()):
+                    ex._apply(eng, a)
+                for q in range(eng.n + eng.k):
+                    b = eng.status[q]
+                    if b is not None and b.timed:
+                        b.remaining -= 1
+            CASES_INC()
+        assert saw, f"[{mk.__name__}] never observed a site being freed"
 
 
 def a03_site_roles_are_the_four_named():
