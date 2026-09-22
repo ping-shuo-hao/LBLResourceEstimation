@@ -91,10 +91,12 @@ These are the design decisions everything else follows from (user-specified,
    moves `free → preparing → holding → in_use → free`, and the last step happens
    either when the measurement that *consumed* it resolves, or through the one-round
    visible `Discard` (role `in_use` for that round, free from the next). The Discard
-   has two triggers with identical mechanics: losing a race when a sibling copy
-   matures first, and the scheduler-issued `Discard` action (the reclaim, §6). No site ever
-   leaks: at termination every site is `free`. Asserted by `a02`, `a03`, `a11`,
-   `a12`, `a13`.
+   has two triggers and **one code path** — losing a race and the scheduler-issued
+   `Discard` action (the reclaim, §6) both call `_discard_site()`, differing only in
+   which counter they bump, and both free through the same kind-`discard`
+   retirement in `_retire`. A third reason to discard gets a new trigger name
+   there, never a new copy of the logic. No site ever leaks: at termination every
+   site is `free`. Asserted by `a02`, `a03`, `a11`, `a12`, `a13`.
 
 3. **Gadgets are expanded into the DAG, not simulated beside it.** A mode decision
    replaces the rotation node with the operations that mode performs; a correction is

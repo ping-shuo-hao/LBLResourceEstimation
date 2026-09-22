@@ -591,6 +591,26 @@ def _retire(eng):
                        owner=site.job[0] if site.job else None)
 
 
+def _discard_site(eng, i, trigger):
+    """THE discard path -- both triggers land here, by design (user spec,
+    2026-09-22: losing a race and a scheduler-issued ``Discard`` are the
+    same activity and must free the same way). The patch spends a visible
+    one-round ``Discard`` record (role `in_use` for that round, so it can
+    be neither offered nor double-booked) and is freed by the single
+    kind-"discard" retirement branch in `_retire` on the next round.
+
+    `trigger` is "race" or "reclaim" and affects ONLY which counter is
+    bumped. If you ever need a third reason to discard, add a trigger name
+    here rather than a new copy of these four lines somewhere else.
+    """
+    eng.release(eng.aq(i))
+    s = eng.sites[i]
+    s.role, s.theta, s.job = IN_USE, None, None
+    eng.occupy(eng.aq(i), "Discard", 0, kind="discard")
+    key = "racing_resets" if trigger == "race" else "reclaims"
+    eng.stats[key] = eng.stats.get(key, 0) + 1
+
+
 def _prep_done(eng, q, b):
     """A resource state matured: the site holds it, and its racing siblings
     are discarded -- their copies are no longer wanted.
@@ -611,10 +631,7 @@ def _prep_done(eng, q, b):
                owner=site.job[0] if site.job else None)
     for m, other in enumerate(eng.sites):
         if m != i and other.job == site.job and other.role in (PREPARING, HOLDING):
-            eng.release(eng.aq(m))
-            other.role, other.theta, other.job = IN_USE, None, None
-            eng.occupy(eng.aq(m), "Discard", 0, kind="discard")
-            eng.stats["racing_resets"] += 1
+            _discard_site(eng, m, "race")
 
 
 def _gate_done(eng, node):
@@ -809,18 +826,9 @@ def _apply(eng, act):
     elif isinstance(act, Inject):
         _do_inject(eng, act)
     elif isinstance(act, Discard):
-        # There are exactly two exits from the pool: the consuming
-        # measurement, and the one-round Discard -- which has two triggers,
-        # losing a race and this scheduler-decided reclaim (user decision,
-        # 2026-09-22; the action is NAMED Discard for that reason). The
-        # patch spends the visible Discard round and is an ordinary free
-        # ancilla from the NEXT round.
-        i = act.site
-        eng.release(eng.aq(i))
-        eng.sites[i].role, eng.sites[i].theta, eng.sites[i].job = \
-            IN_USE, None, None
-        eng.occupy(eng.aq(i), "Discard", 0, kind="discard")
-        eng.stats["reclaims"] = eng.stats.get("reclaims", 0) + 1
+        # The scheduler-issued trigger of the ONE discard path; racing
+        # losers reach the same function from _prep_done. See _discard_site.
+        _discard_site(eng, act.site, "reclaim")
     else:
         raise TypeError(f"unknown action {act!r}")
 
