@@ -22,7 +22,7 @@ there for what each archived file was and why you might come back for it).
 | `execution.py` | **the engine.** Owns all mutable state: the clock, the per-qubit status list, the mutable DAG, the ancilla pool, the Pauli frame, measurement sampling. Takes commands and changes state — it never plans anything. Also defines the action vocabulary and the output types `Record` / `ExecResult`. |
 | `preparation.py` | **resource-state generation planning**, shared by both schedulers: `demand()` + `plan_preparation()`. Planning code, so it lives outside the engine; like a scheduler it only reads the view and returns actions. |
 | `scheduler_baseline.py` | **the standard-injection policy.** Reads a view, returns actions. ~90 lines; the whole baseline "algorithm" is `BaselineScheduler.decide()`. |
-| `test_execution.py` | 192 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
+| `test_execution.py` | 207 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
 | `angles.py` | the single angle-classification policy (`clifford` / `tlike` / `general`), one tolerance knob. Nothing else may own a threshold. |
 | `Gate_tracking.py` | compile pass: criterion sets `f_i`, frame labels, t-like decomposition (`sign`, `cliff_k`). |
 | `rz_factory.py` | RESCQ-port resource-state factory: stochastic preparation durations. |
@@ -89,9 +89,11 @@ These are the design decisions everything else follows from (user-specified,
 
 2. **An ancilla's life ends at a measurement, not a timer.** A site moves
    `free → preparing → holding → in_use → free`, and the last step happens when the
-   measurement that *consumed* it resolves. The one exception is racing losers: when
-   a sibling copy matures first, the losers are reset immediately, because their
-   state is no longer wanted. Asserted by `a02`, `a03`.
+   measurement that *consumed* it resolves. Two exceptions, both discards: a racing
+   loser spends exactly one visible `Discard` round when a sibling copy matures
+   first (role `in_use` for that round, free from the next — §6), and a `Release`
+   reclaim frees a patch instantly, scheduler-decided. No site ever leaks: at
+   termination every site is `free`. Asserted by `a02`, `a03`, `a11`, `a12`.
 
 3. **Gadgets are expanded into the DAG, not simulated beside it.** A mode decision
    replaces the rotation node with the operations that mode performs; a correction is
@@ -167,9 +169,13 @@ Details that matter:
   wire does next by testing whether it is free. Those hooks used to run while the
   op's *other* qubit was still occupied, so the answer depended on qubit index order
   — a bound host was left with no status entry for 1032 rounds in an 8-seed probe.
-  Now: release everything first, then fire hooks against a settled state, then handle
-  measurements (`_meas_done`) last. If you add a completion hook, keep it in the
-  second pass.
+  Now: release everything first (elapsed `Discard` entries reset their site to
+  `free` here), then fire hooks against a settled state, then handle measurements
+  (`_meas_done`) last. If you add a completion hook, keep it in the second pass.
+- **`_retire` ends with the occupancy sweep:** any site that is not `free` but has
+  no status entry gets a `waiting (reserved)` wait entry, so allocation state and
+  occupancy can never disagree (the a11 invariant) and a scheduler never sees the
+  inconsistent intermediate state.
 - **Insertions made while applying actions are invisible to that same round's
   `decide`** — the scheduler ran against the pre-apply snapshot. This creates the
   one-cycle admission gap described in §7.
@@ -428,7 +434,7 @@ clifford_atol=1e-9)` → `ExecResult`:
 
 ```bash
 # the verification gate — run after ANY engine/scheduler change
-python teleportation/GateModel/Design/test_execution.py   # 192 cases, ALL PASSED
+python teleportation/GateModel/Design/test_execution.py   # 207 cases, ALL PASSED
 
 # a quick run
 python - <<'EOF'
@@ -449,7 +455,8 @@ quantization · `a10` a bound host is never idle/grabbable · `a11` allocation a
 occupancy agree (non-free site ⟺ status entry, both directions; no site leaks past
 termination) · `a12` racing loser shows one `Discard` round, then re-preppable
 mid-cycle · `b01` view cannot mutate
-· `b02` double-booking rejected · `b03` all action types exercised · plus 40 fuzz
+· `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
+op cannot consume a reserved patch · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 
 **Writing a new scheduler** is the intended extension path: implement
