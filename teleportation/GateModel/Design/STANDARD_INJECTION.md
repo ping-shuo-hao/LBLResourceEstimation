@@ -22,7 +22,7 @@ there for what each archived file was and why you might come back for it).
 | `execution.py` | **the engine.** Owns all mutable state: the clock, the per-qubit status list, the mutable DAG, the ancilla pool, the Pauli frame, measurement sampling. Takes commands and changes state — it never plans anything. Also defines the action vocabulary and the output types `Record` / `ExecResult`. |
 | `preparation.py` | **resource-state generation planning**, shared by both schedulers: `demand()` + `plan_preparation()`. Planning code, so it lives outside the engine; like a scheduler it only reads the view and returns actions. |
 | `scheduler_baseline.py` | **the standard-injection policy.** Reads a view, returns actions. ~90 lines; the whole baseline "algorithm" is `BaselineScheduler.decide()`. |
-| `test_execution.py` | 209 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
+| `test_execution.py` | 217 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
 | `angles.py` | the single angle-classification policy (`clifford` / `tlike` / `general`), one tolerance knob. Nothing else may own a threshold. |
 | `Gate_tracking.py` | compile pass: criterion sets `f_i`, frame labels, t-like decomposition (`sign`, `cliff_k`). |
 | `rz_factory.py` | RESCQ-port resource-state factory: stochastic preparation durations. |
@@ -443,7 +443,7 @@ triggered by the scheduler's `Discard` action; key present once one occurs),
 
 ```bash
 # the verification gate — run after ANY engine/scheduler change
-python teleportation/GateModel/Design/test_execution.py   # 209 cases, ALL PASSED
+python teleportation/GateModel/Design/test_execution.py   # 217 cases, ALL PASSED
 
 # a quick run
 python - <<'EOF'
@@ -466,7 +466,8 @@ termination) · `a12` racing loser shows one `Discard` round, then re-preppable
 mid-cycle · `a13` the reclaim is a discard, same one-round mechanics (and the starvation-deadlock case
 still terminates) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
-op cannot consume a reserved patch · plus 40 fuzz
+op cannot consume a reserved patch · `b05` a discard may only hit a `preparing` or
+`holding` site · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 
 **Writing a new scheduler** is the intended extension path: implement
