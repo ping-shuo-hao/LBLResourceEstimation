@@ -331,6 +331,53 @@ def a10_a_bound_host_is_never_idle_or_grabbable():
         f"a bound host had no status entry on {idle_rounds} rounds"
 
 
+def a11_allocation_and_occupancy_agree():
+    """A site that is not FREE always has a status entry, and vice versa.
+
+    Reviewer finding (2026-09-22): after `Inject` consumed a held state, the
+    site sat `in_use` with NO status entry until its CX started (the
+    admission gap) -- allocation state said reserved, occupancy said free,
+    the history rendered Idle, and `view.busy()` reported the reserved patch
+    as available. `free_sites()` is role-based, so nothing could actually
+    claim it in the shipped schedulers -- a latent inconsistency, not an
+    active bug -- but two availability interfaces must not disagree: any
+    future scheduler consulting occupancy would double-book. Now a
+    reservation is an entry like any other (`waiting ...`, kind `wait`),
+    placed at Inject and by the sweep at the end of _retire, so the
+    invariant holds every round in both directions."""
+    c = build(2, "rz(0.3) q[0];\ncx q[0],q[1];\nrz(0.5) q[1];\nt q[0];\n"
+                 "h q[1];\nrz(0.9) q[1];\nrz(0.7) q[0];\n")
+    for sched_cls, kw in ((BaselineScheduler, {}), (HybridScheduler, {}),
+                          (HybridScheduler, {"h_max": 0})):
+        for seed in range(4):
+            eng = Engine(c, k=4, r=17, seed=seed)
+            view, sch = ExecView(eng), sched_cls(**kw)
+            for t in range(8000):
+                eng.t = t
+                ex._retire(eng)
+                ex._interpret(eng)
+                for i, site in enumerate(eng.sites):
+                    b = eng.status[eng.aq(i)]
+                    if site.role == FREE:
+                        assert b is None, \
+                            f"free site {i} carries entry {b.op!r} at {t}"
+                    else:
+                        assert b is not None, \
+                            f"{site.role} site {i} has no entry at round {t}"
+                        assert view.busy(view.aq(i)), \
+                            f"busy() calls a {site.role} site available"
+                if not eng.G.number_of_nodes() and not any(
+                        b for b in eng.status if b and b.kind != "hold"):
+                    break
+                for a in (sch.decide(view) or ()):
+                    ex._apply(eng, a)
+                for q in range(eng.n + eng.k):
+                    b = eng.status[q]
+                    if b is not None and b.timed:
+                        b.remaining -= 1
+            CASES_INC()
+
+
 # ---------------------------------------------------------------------------
 # B. the scheduler/simulator contract
 # ---------------------------------------------------------------------------
@@ -362,6 +409,27 @@ def b02_engine_rejects_double_booking():
         CASES_INC()
         return
     raise AssertionError("engine allowed a qubit to be booked twice")
+
+
+def b04_reservations_are_owner_gated():
+    """A hold/wait entry that names a gadget may only be consumed by that
+    gadget's own operations. The engine enforces it with an assertion, so
+    'reserved' is a hard guarantee, not a convention the shipped schedulers
+    happen to respect."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    eng = Engine(c, k=2, r=17, seed=0)
+    # a patch reserved for gadget 0 ...
+    eng.occupy(eng.aq(0), "waiting injection", None, kind="wait", owner=0)
+    # ... and a foreign op (the circuit's own H, owner None) trying to use it
+    h_node = next(j for j in eng.G if eng.G.nodes[j]["op"].name == "h")
+    eng.G.nodes[h_node]["op"].qubits = (eng.aq(0),)     # aim it at the patch
+    try:
+        ex._do_run(eng, Run(h_node))
+    except AssertionError as e:
+        assert "reserved for gadget 0" in str(e)
+        CASES_INC()
+        return
+    raise AssertionError("a foreign op consumed a reserved patch")
 
 
 def b03_every_action_type_is_exercised():

@@ -133,10 +133,14 @@ What a scheduler may consult:
 - clock: `t`, `r`, `cycle`, `boundary` (True on a cycle boundary);
 - sizes: `n`, `k`, `aq(i)` (ancilla i's global qubit index `n+i`);
 - graph: `dag` (the live instance), `ready()`, `op_of(j)`;
-- qubits: `busy(q)`, `free_qubits(qs)` — note "free" includes *hand-over* states: a
-  qubit holding a matured state (`hold`) or a waiting host (`wait`) counts as
-  available to the operation that will consume it, but an `idle` (data stalled on an
-  outcome) does not;
+- qubits: `busy(q)` and `free_qubits(qs)` answer **different questions**. `busy(q)`
+  is truthful occupancy — is *anything* on this wire, reservations included.
+  `free_qubits(qs)` asks "may the next operation consume what is here": a matured
+  state (`hold`) or a waiting/reserved wire (`wait`) counts as consumable, an `idle`
+  (data stalled on an outcome) does not. Hand-over of `hold`/`wait` entries is
+  **owner-gated in the engine**: an entry that names a gadget can only be consumed
+  by that gadget's own operations — a foreign op fails an assertion instead of
+  silently stealing the patch;
 - ancillas: `sites` (a tuple — a snapshot, not a live handle), `free_sites()`,
   `sites_for(job)`, `holding_for(job)`;
 - gadgets: `gadgets` (runtime records, see §5), `pending_rotations()`;
@@ -435,7 +439,8 @@ Scenario map (each rule → its test): `a01` no-speculation · `a02` freed-by-
 measurement · `a03` four site roles only · `a04` job keying · `a05` standard blocks
 data / parallel frees it · `a06` only parallel creates labels · `a07` outcomes on
 records · `a08` **H=0 hybrid ≡ baseline, cycle-for-cycle, same seed** · `a09` cycle
-quantization · `a10` a bound host is never idle/grabbable · `b01` view cannot mutate
+quantization · `a10` a bound host is never idle/grabbable · `a11` allocation and
+occupancy agree (non-free site ⟺ status entry, both directions) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 
@@ -468,6 +473,14 @@ cheap correctness check available here.
    a strictly sequential circuit, where one cycle of difference has nowhere to hide.
 7. **Occupancy bugs are invisible in timings.** The bound-host gap (§4) changed no
    number anywhere. Assert invariants directly (`a10`) instead of trusting sweeps.
+   Same lesson a second time (reviewer, 2026-09-22): a reserved patch had no status
+   entry during the admission gap, so allocation state (`in_use`) and occupancy
+   (`busy()` = free) disagreed — harmless under the shipped schedulers, a
+   double-booking trap for any future one. The rule now: **a site that is not
+   `free` always has a status entry** (a reservation is a `waiting …` entry owned
+   by its gadget; a sweep at the end of `_retire` guarantees the invariant), and
+   hand-over is owner-gated. Asserted both directions by `a11`, enforcement by
+   `b04`.
 8. **Benign is `s=0` for both t-like signs** (§2). s19-class mistake; the sign picks
    the repair, not the bad branch.
 

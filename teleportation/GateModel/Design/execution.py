@@ -201,7 +201,15 @@ class ExecView:
     def op_of(self, j):          return self._e.G.nodes[j]["op"]
 
     # -- qubits -------------------------------------------------------------
-    def busy(self, q):           return not self._available(q)
+    def busy(self, q):
+        """Truthful occupancy: is ANYTHING on this wire — including a
+        reservation? Distinct from `free_qubits`, which answers the narrower
+        question "may the next operation consume what is here". A reserved
+        patch (kind `wait`) is busy=True yet consumable by its OWNING op;
+        it used to read busy=False during the admission gap, which was the
+        interface disagreement a reviewer flagged (2026-09-22)."""
+        return self._e.status[q] is not None
+
     def status(self, q):         return self._e.status[q]
 
     def _available(self, q):
@@ -560,6 +568,18 @@ def _retire(eng):
     for q, b in measured:
         _meas_done(eng, q, b)
 
+    # Invariant sweep: a site that is not FREE always has a status entry.
+    # The specific hooks above label the common transitions; this catches
+    # every remaining gap (e.g. a reserved patch between its CX finishing
+    # and its MZ starting) so occupancy and allocation state can never
+    # disagree again. Runs before `decide`, so a scheduler never sees the
+    # inconsistent intermediate state and the history never renders Idle
+    # for a reserved patch.
+    for i, site in enumerate(eng.sites):
+        if site.role != FREE and eng.status[eng.aq(i)] is None:
+            eng.occupy(eng.aq(i), "waiting (reserved)", None, kind="wait",
+                       owner=site.job[0] if site.job else None)
+
 
 def _prep_done(eng, q, b):
     """A resource state matured: the site holds it, and its racing siblings
@@ -568,7 +588,8 @@ def _prep_done(eng, q, b):
     site = eng.sites[i]
     eng.release(q)
     site.role = HOLDING
-    eng.occupy(q, f"holding Rz({site.theta:.3f})", None, kind="hold")
+    eng.occupy(q, f"holding Rz({site.theta:.3f})", None, kind="hold",
+               owner=site.job[0] if site.job else None)
     for m, other in enumerate(eng.sites):
         if m != i and other.job == site.job and other.role in (PREPARING, HOLDING):
             eng.release(eng.aq(m))
@@ -584,13 +605,13 @@ def _gate_done(eng, node):
             # the host now carries the rotation. Mark the host waiting.
             h = eng.aq(g["host"])
             if eng.status[h] is None:
-                eng.occupy(h, "waiting resource state", None, kind="wait")
+                eng.occupy(h, "waiting resource state", None, kind="wait", owner=j)
             return
         if g.get("rung_node") == node and g["mode"] == "parallel":
             # coupling done; the host waits out the resource measurement
             h = eng.aq(g["host"])
             if eng.status[h] is None:
-                eng.occupy(h, "waiting MZ(resource)", None, kind="wait")
+                eng.occupy(h, "waiting MZ(resource)", None, kind="wait", owner=j)
             return
         if g.get("cx_node") == node and g["mode"] == "standard":
             # the data wire is held by its Idle until the outcome is in
@@ -792,11 +813,19 @@ def _do_run(eng, act):
     G, j = eng.G, act.node
     op = G.nodes[j]["op"]
     qs = op.qubits
-    # hand over anything this wire was holding for exactly this moment: a
-    # matured resource state, or a host waiting between rungs.
+    # Hand over anything this wire was holding for exactly this moment: a
+    # matured resource state, a host waiting between rungs, or a reserved
+    # patch. Hand-over is OWNER-GATED: a hold/wait entry that names a gadget
+    # may only be consumed by that gadget's own operations, so "reserved"
+    # means reserved -- a foreign op on the same wire fails loudly instead
+    # of quietly stealing the patch.
+    who = _node_owner(eng, j)
     for q in qs:
         b = eng.status[q]
         if b is not None and b.kind in ("hold", "wait"):
+            assert b.owner is None or b.owner == who, \
+                f"{op.name} (gadget {who}) tried to consume qubit {q}, " \
+                f"which is reserved for gadget {b.owner}"
             eng.release(q)
             i = q - eng.n
             if 0 <= i < eng.k and eng.sites[i].role == HOLDING:
@@ -825,6 +854,22 @@ def _owner_of(eng, node):
     for j, g in eng.gad.items():
         if g.get("mz_node") == node or g.get("mx_node") == node:
             return j
+    return None
+
+
+def _node_owner(eng, node):
+    """Which gadget does this DAG node belong to? Covers every node a gadget
+    can put on a wire -- its own rotation node (a pending rotation or an
+    inserted correction), the injection ops, the Clifford tail and the
+    fold-back -- so the hand-over ownership check can tell a gadget's own
+    operation from a foreign one. None for plain circuit ops."""
+    if node in eng.gad:
+        return node
+    for j, g in eng.gad.items():
+        for key in ("cx_node", "rung_node", "mz_node", "mx_node",
+                    "tail_node", "idle_node"):
+            if g.get(key) == node:
+                return j
     return None
 
 
@@ -858,8 +903,20 @@ def _do_inject(eng, act):
         Gadgets.next_rung(eng, act.node, act.site)
         g["phase"] = "running"
         return
+    held = eng.status[eng.aq(act.site)]
+    assert held is None or held.owner in (None, act.node), \
+        f"site {act.site} holds a state reserved for gadget {held.owner}, " \
+        f"not {act.node}"
     site.role = IN_USE
     eng.release(eng.aq(act.site))               # drop the 'holding' entry
+    # Reserve the patch VISIBLY until its CX consumes it. The site role
+    # already keeps it out of free_sites(), but with no status entry the
+    # occupancy interfaces disagreed: busy() reported the reserved patch as
+    # available and the history rendered Idle for the admission gap. A
+    # reservation is an entry like any other -- kind `wait`, owned by this
+    # gadget, released only by the hand-over in _do_run.
+    eng.occupy(eng.aq(act.site), "waiting injection", None, kind="wait",
+               owner=act.node)
     if act.mode == "parallel":
         host = eng.sites[act.host]
         assert host.role == FREE, f"host site is {host.role}"
@@ -869,7 +926,7 @@ def _do_inject(eng, act):
         # is about the record telling the truth: a reserved host is waiting,
         # not idle.
         eng.occupy(eng.aq(act.host), "waiting to host rotation", None,
-                   kind="wait")
+                   kind="wait", owner=act.node)
         Gadgets.expand_parallel(eng, act.node, act.site, act.host)
         eng.stats["par_grants"] += 1
     else:
