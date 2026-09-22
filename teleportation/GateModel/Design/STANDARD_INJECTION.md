@@ -287,9 +287,15 @@ deadlock (observed on qft_5 at k=2 during bring-up). Hence three guards:
 `max(1, ⌊E_prep(θ)/r⌋)` total copies, and **only while every existing copy is still
 preparing** — once one copy is `holding`, duplicates cannot beat it and would only
 trigger the sibling-reset against the held copy. When one copy matures
-(`_prep_done`), it becomes `holding` and every sibling of the *same job* is reset
-immediately (`stats["racing_resets"]`). Note at r = 17, d = 17 the cap evaluates
-to 1, so racing is inert in the standard configuration; it matters at small r.
+(`_prep_done`), it becomes `holding`, and every sibling of the *same job* is
+discarded **visibly**: the loser carries a one-round `Discard` record at the
+winner's maturation round (its role is `in_use` for that round, so it cannot be
+offered or double-booked), and from the next syndrome round it is an ordinary free
+ancilla (`stats["racing_resets"]` counts them). Because preparation is not
+quantised to logical cycles, a patch that lost in round t can start a new `Prep` in
+round t + 1 — mid-cycle, no boundary wait (asserted by `a12`). Note at r = 17,
+d = 17 the cap evaluates to 1, so racing is inert in the standard configuration; it
+matters at small r.
 
 ---
 
@@ -440,7 +446,9 @@ measurement · `a03` four site roles only · `a04` job keying · `a05` standard 
 data / parallel frees it · `a06` only parallel creates labels · `a07` outcomes on
 records · `a08` **H=0 hybrid ≡ baseline, cycle-for-cycle, same seed** · `a09` cycle
 quantization · `a10` a bound host is never idle/grabbable · `a11` allocation and
-occupancy agree (non-free site ⟺ status entry, both directions) · `b01` view cannot mutate
+occupancy agree (non-free site ⟺ status entry, both directions; no site leaks past
+termination) · `a12` racing loser shows one `Discard` round, then re-preppable
+mid-cycle · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · plus 40 fuzz
 runs (random circuits, both schedulers, r ∈ {5,17}).
 

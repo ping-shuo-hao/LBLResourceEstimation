@@ -134,7 +134,7 @@ class Busy:
     """
     op: str
     remaining: Optional[int]
-    kind: str = "gate"          # gate | prep | hold | meas | idle | wait
+    kind: str = "gate"          # gate | prep | hold | meas | idle | wait | discard
     node: Optional[int] = None  # DAG node, when the op came from the graph
     meas: Optional[int] = None  # measurement id, for meas ops
     owner: Optional[int] = None  # gadget this op belongs to, for measurements
@@ -553,6 +553,11 @@ def _retire(eng):
             continue
         if b.kind == "prep":
             _prep_done(eng, q, b)
+        elif b.kind == "discard":
+            # the loser's one-round Discard has elapsed: the patch is an
+            # ordinary free ancilla from this round on
+            eng.release(q)
+            eng.sites[q - eng.n].reset()
         elif b.kind == "meas":
             measured.append((q, b))             # handled after the gates
         else:
@@ -583,7 +588,16 @@ def _retire(eng):
 
 def _prep_done(eng, q, b):
     """A resource state matured: the site holds it, and its racing siblings
-    are reset at once -- their copies are no longer wanted."""
+    are discarded -- their copies are no longer wanted.
+
+    The loser's discard is VISIBLE and costs one syndrome round (user spec,
+    2026-09-22): at the round the winner finishes, the losing patch carries a
+    one-round ``Discard`` record, and from the NEXT round it is an ordinary
+    free ancilla. During that round its role is `in_use` -- the reset is an
+    operation the patch is actively involved in -- so `free_sites()` cannot
+    offer it and the occupancy invariant (a11) holds. Because preparation is
+    not quantised to logical cycles, a patch that lost in round t can be
+    given a new Prep in round t+1, cycle boundary or not."""
     i = q - eng.n
     site = eng.sites[i]
     eng.release(q)
@@ -593,7 +607,8 @@ def _prep_done(eng, q, b):
     for m, other in enumerate(eng.sites):
         if m != i and other.job == site.job and other.role in (PREPARING, HOLDING):
             eng.release(eng.aq(m))
-            other.reset()
+            other.role, other.theta, other.job = IN_USE, None, None
+            eng.occupy(eng.aq(m), "Discard", 0, kind="discard")
             eng.stats["racing_resets"] += 1
 
 

@@ -103,7 +103,8 @@ def a02_ancilla_freed_by_measurement():
         eng.t = t
         before = [s.role for s in eng.sites]
         measuring = [q for q, b in enumerate(eng.status)
-                     if b is not None and b.kind == "meas" and b.remaining < 0]
+                     if b is not None and b.kind in ("meas", "discard")
+                     and b.remaining < 0]
         ex._retire(eng)
         ex._interpret(eng)
         after = [s.role for s in eng.sites]
@@ -417,6 +418,76 @@ def b02_engine_rejects_double_booking():
         CASES_INC()
         return
     raise AssertionError("engine allowed a qubit to be booked twice")
+
+
+def a12_racing_loser_shows_one_discard_round_then_frees():
+    """A racing loser's reset is visible and costs exactly one syndrome
+    round (user spec, 2026-09-22): at the round the winner matures, the
+    losing patch carries a ``Discard`` record; the NEXT round it is an
+    ordinary free ancilla, and because preparation is not quantised to
+    logical cycles it may start a new Prep on that very round -- no waiting
+    for a cycle boundary.
+
+    Driven by hand with chosen durations so the race is deterministic:
+    site 0 matures at round 8, site 1 would have finished at round 14."""
+    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
+    eng = Engine(c, k=2, r=9, seed=0)          # 9-round cycles, per the ask
+    job = (0, 1)
+    for i, rounds in ((0, 8), (1, 14)):        # emulate two racing Preps
+        eng.sites[i].role, eng.sites[i].theta, eng.sites[i].job = \
+            PREPARING, 0.3, job
+        eng.occupy(eng.aq(i), "preparing Rz(0.300)", rounds - 1, kind="prep")
+    for t in range(20):
+        eng.t = t
+        ex._retire(eng)
+        s0, s1 = eng.sites
+        b1 = eng.status[eng.aq(1)]
+        if t < 8:                               # both still preparing
+            assert s0.role == PREPARING and s1.role == PREPARING
+        elif t == 8:                            # the race is decided
+            assert s0.role == HOLDING, "winner did not mature at round 8"
+            assert b1 is not None and b1.op == "Discard" and \
+                b1.kind == "discard", f"loser carries {b1} at round 8"
+            assert s1.role == IN_USE, "discarding patch left the pool early"
+            assert 1 not in ExecView(eng).free_sites()
+        elif t == 9:                            # next round: normal ancilla
+            assert s1.role == FREE and b1 is None, \
+                f"loser not free at round 9: role={s1.role}, entry={b1}"
+            # and it can take a NEW preparation task immediately, round 9 --
+            # mid-cycle (the boundary of these 9-round cycles is round 9,
+            # but that is coincidence; repeat at 10 below proves mid-cycle)
+            ex._do_prep(eng, Prep(1, 0.7, (99, 1)))
+            assert eng.sites[1].role == PREPARING
+            break
+        for q in range(eng.n + eng.k):
+            b = eng.status[q]
+            if b is not None and b.timed:
+                b.remaining -= 1
+    # the discard round is in the segment log exactly once, one round long
+    seg = [(s0_, s1_) for s0_, s1_, q, op, _ in eng.segments
+           if q == eng.aq(1) and op == "Discard"]
+    assert seg == [(8, 9)], f"Discard segment wrong: {seg}"
+
+    # same again with the loss mid-cycle (round 7 of a 9-round cycle):
+    # freed and re-prepped at round 8, before the boundary at round 9
+    eng2 = Engine(c, k=2, r=9, seed=0)
+    for i, rounds in ((0, 7), (1, 14)):
+        eng2.sites[i].role, eng2.sites[i].theta, eng2.sites[i].job = \
+            PREPARING, 0.3, (0, 1)
+        eng2.occupy(eng2.aq(i), "preparing Rz(0.300)", rounds - 1, kind="prep")
+    for t in range(9):
+        eng2.t = t
+        ex._retire(eng2)
+        if t == 8:
+            assert eng2.sites[1].role == FREE
+            ex._do_prep(eng2, Prep(1, 0.7, (99, 1)))   # mid-cycle: allowed
+            assert eng2.sites[1].role == PREPARING
+        for q in range(eng2.n + eng2.k):
+            b = eng2.status[q]
+            if b is not None and b.timed:
+                b.remaining -= 1
+    global CASES
+    CASES += 2
 
 
 def b04_reservations_are_owner_gated():
