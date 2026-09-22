@@ -992,6 +992,11 @@ def plan_preparation(view, free, race=True):
         for ready, j, rung, theta, job in dem:             # racing duplicates
             if not free or not ready:
                 break
+            if view.holding_for(job):
+                # a matured copy exists; a duplicate cannot beat it, and when
+                # it matured the sibling-reset would discard the OLDER held
+                # copy for nothing. Race only while every copy is in flight.
+                continue
             cap = max(1, int(view.expected_prep_rounds(theta) / view.r))
             have = len(view.sites_for(job))
             while free and 0 < have < cap:
