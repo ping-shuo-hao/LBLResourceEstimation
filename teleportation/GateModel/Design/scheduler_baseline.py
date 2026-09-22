@@ -31,7 +31,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.GateModel.Design.execution import (        # noqa: E402
-    Prep, Run, Inject, HOLDING, plan_preparation)
+    Prep, Run, Inject, HOLDING)
+from teleportation.GateModel.Design.preparation import (      # noqa: E402
+    plan_preparation)
 
 
 class BaselineScheduler:
