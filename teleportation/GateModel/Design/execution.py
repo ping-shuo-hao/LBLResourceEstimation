@@ -62,8 +62,41 @@ from teleportation.GateModel.Design.angles import (                 # noqa: E402
 from teleportation.GateModel.Design.frame_state import FrameState   # noqa: E402
 from teleportation.GateModel.Design.Gate_tracking import compile_frames  # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel     # noqa: E402
-from teleportation.GateModel.Design.simulation import (             # noqa: E402
-    Record, IDLE, clifford_residual)
+
+
+def clifford_residual(theta: float):
+    """Decompose a Clifford-classified residual into an explicit Clifford op:
+    'S' / 'SDG' (one cycle), or None for identity / Z, which is a Pauli-frame
+    update and costs nothing."""
+    m = round(theta / (math.pi / 2)) % 4
+    return {0: None, 1: "S", 2: None, 3: "SDG"}[m]
+
+
+@dataclass
+class Record:
+    """What one qubit is doing during one syndrome round."""
+    operation: str
+    duration: int                    # rounds remaining after this one
+    stage: Optional[int] = None      # factory: 1 = racing, 2 = expansion
+    outcome: Optional[int] = None    # measurement result, see below
+
+    # `outcome` is populated only on rounds belonging to a MEASUREMENT op:
+    #   0 / 1  an INJECTION measurement -- a rung's MZ of the resource patch
+    #          or a host's fold-back MX. This is the bit the frame tracker
+    #          branched on, so a history suffices to replay the Pauli frame.
+    #   None   a measurement carried by the ORIGINAL circuit: the protocol
+    #          never reads it, so no value is drawn.
+    # Non-measurement ops also carry None; the operation label is what says
+    # whether a record is a measurement at all. The value is defined to be
+    # available at the END of the measuring cycle.
+
+    def __repr__(self):
+        st = f" [stage {self.stage}]" if self.stage else ""
+        out = f" -> {self.outcome}" if self.outcome is not None else ""
+        return f"{self.operation}{st}{out}, duration {self.duration}"
+
+
+IDLE = Record("Idle", 0)
 
 # ---------------------------------------------------------------------------
 # what a scheduler may ask for

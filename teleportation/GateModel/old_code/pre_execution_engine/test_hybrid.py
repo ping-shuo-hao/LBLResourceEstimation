@@ -18,10 +18,10 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-import teleportation.GateModel.Design.hybrid_simulation as hs      # noqa: E402
-from teleportation.GateModel.Design.hybrid_planner import Plan     # noqa: E402
+import teleportation.GateModel.old_code.pre_execution_engine.hybrid_simulation as hs      # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.hybrid_planner import Plan     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import PrepareTrace          # noqa: E402
 
 HDR = 'OPENQASM 2.0;\ninclude "qelib1.inc";\nqreg q[%d];\n'
@@ -476,7 +476,7 @@ def s21_h0_matches_baseline_gadget_semantics():
     t-like injection was billed r (the CX alone, resource measurement
     unpaid) instead of 2r like every other injection.
     """
-    import teleportation.GateModel.Design.baseline_simulation as bs
+    import teleportation.GateModel.old_code.pre_execution_engine.baseline_simulation as bs
 
     def fixed(pattern):
         class C:

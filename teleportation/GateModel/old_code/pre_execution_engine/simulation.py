@@ -48,14 +48,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Design.angles import (                  # noqa: E402
     CLIFFORD_ATOL, is_clifford_angle, needs_magic)
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
-from teleportation.GateModel.Design.rz_layer_balance import balanced_layers  # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.rz_layer_balance import balanced_layers  # noqa: E402
 
 
 def clifford_residual(theta: float):
@@ -575,7 +575,7 @@ def rung_angle_of(gad, j, kr):
 # -- demo / structural self-checks -------------------------------------------
 
 def main():
-    base = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
+    base = Path(__file__).resolve().parents[4] / "data/circuits/mqt/Clifford+Rz"
     circuit = sys.argv[1] if len(sys.argv) > 1 else str(base / "vqe_two_local_4.qasm")
     k, r = 4, 5
     res = simulate(circuit, k=k, r=r, seed=1)

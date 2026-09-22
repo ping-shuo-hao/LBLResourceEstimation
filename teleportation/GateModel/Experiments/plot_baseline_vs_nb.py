@@ -27,8 +27,8 @@ BLUE, ORANGE = "#2a78d6", "#eb6834"          # validated categorical slots 1, 2
 
 def run(args):
     proto, k, r, seed = args
-    from teleportation.GateModel.Design.baseline_simulation import simulate as sb
-    from teleportation.GateModel.Design.simulation import simulate as sn
+    from teleportation.GateModel.old_code.pre_execution_engine.baseline_simulation import simulate as sb
+    from teleportation.GateModel.old_code.pre_execution_engine.simulation import simulate as sn
     sim = sb if proto == "baseline" else sn
     res = sim(str(BASE / f"{CIRCUIT}.qasm"), k=k, r=r, seed=seed)
     data_ms = 0

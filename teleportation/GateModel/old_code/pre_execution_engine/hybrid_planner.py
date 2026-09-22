@@ -27,11 +27,11 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from teleportation.GateModel.Design.angles import (                    # noqa: E402
     CLIFFORD_ATOL, is_clifford_angle, needs_magic)
-from teleportation.GateModel.Design.rz_layer_balance import balanced_layers   # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.rz_layer_balance import balanced_layers   # noqa: E402
 
 
 @dataclass

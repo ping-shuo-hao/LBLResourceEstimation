@@ -31,7 +31,7 @@ import random
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Design.angles import (                  # noqa: E402
@@ -39,9 +39,9 @@ from teleportation.GateModel.Design.angles import (                  # noqa: E40
 from teleportation.GateModel.Design.frame_state import FrameState  # noqa: E402
 from teleportation.GateModel.Design.Gate_tracking import compile_frames  # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
-from teleportation.GateModel.Design.simulation import (                     # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.simulation import (                     # noqa: E402
     Record, IDLE, SimResult, clifford_residual)
-from teleportation.GateModel.Design.baseline_scheduling import (            # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.baseline_scheduling import (            # noqa: E402
     Pending, alap_scores, demand_cascade, racing_cap)
 
 
@@ -361,7 +361,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
 
 
 def main():
-    base = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
+    base = Path(__file__).resolve().parents[4] / "data/circuits/mqt/Clifford+Rz"
     circuit = sys.argv[1] if len(sys.argv) > 1 else str(base / "vqe_two_local_4.qasm")
     res = simulate(circuit, k=4, r=5, seed=1)
     print(f"{Path(circuit).stem} (BASELINE): n={res.n}+k={res.k}, r={res.r} "

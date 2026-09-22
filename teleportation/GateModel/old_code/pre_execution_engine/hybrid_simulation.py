@@ -36,7 +36,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from teleportation.dag import GateDAG                                # noqa: E402
 from teleportation.GateModel.Design.angles import (                  # noqa: E402
@@ -44,9 +44,9 @@ from teleportation.GateModel.Design.angles import (                  # noqa: E40
 from teleportation.GateModel.Design.frame_state import FrameState  # noqa: E402
 from teleportation.GateModel.Design.Gate_tracking import compile_frames     # noqa: E402
 from teleportation.GateModel.Design.rz_factory import RzFactoryModel        # noqa: E402
-from teleportation.GateModel.Design.simulation import (                     # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.simulation import (                     # noqa: E402
     Record, IDLE, clifford_residual)
-from teleportation.GateModel.Design.hybrid_planner import make_plan  # noqa: E402
+from teleportation.GateModel.old_code.pre_execution_engine.hybrid_planner import make_plan  # noqa: E402
 
 
 @dataclass
@@ -96,11 +96,11 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
                          h_frac=h_frac, n_bar=None)
 
     asap = dag.level                        # cascade grouping (baseline rule)
-    from teleportation.GateModel.Design.baseline_scheduling import alap_scores
+    from teleportation.GateModel.old_code.pre_execution_engine.baseline_scheduling import alap_scores
     alap = alap_scores(dag)
     if cascade == "balanced-large" and plan is not None and \
             plan.h_max >= 2 * max(1, plan.g_reserve):
-        from teleportation.GateModel.Design.rz_layer_balance import balanced_layers
+        from teleportation.GateModel.old_code.pre_execution_engine.rz_layer_balance import balanced_layers
         _lay = balanced_layers(dag, clifford_atol)
         asap = [0] * nnode
         for _l, _members in enumerate(_lay):
@@ -855,7 +855,7 @@ def simulate(circuit, k, r, d_factory=17, p=1e-3, seed=0,
 
 
 def main():
-    base = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
+    base = Path(__file__).resolve().parents[4] / "data/circuits/mqt/Clifford+Rz"
     circuit = sys.argv[1] if len(sys.argv) > 1 else str(base / "vqe_two_local_4.qasm")
     for k in (2, 4, 8, 16):
         res = simulate(circuit, k=k, r=17, seed=1)

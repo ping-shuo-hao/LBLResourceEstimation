@@ -21,13 +21,13 @@ import math
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from teleportation.dag import GateDAG  # noqa: E402
 from teleportation.GateModel.Design.angles import (  # noqa: E402
     CLIFFORD_ATOL, needs_magic)
 
-BASE = Path(__file__).resolve().parents[3] / "data/circuits/mqt/Clifford+Rz"
+BASE = Path(__file__).resolve().parents[4] / "data/circuits/mqt/Clifford+Rz"
 
 
 def schedule(dag: GateDAG, cap: int | None, deadline: list[int] | None,

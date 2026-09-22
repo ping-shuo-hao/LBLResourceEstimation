@@ -35,11 +35,11 @@ def run(args):
     path = str(BASE / f"{name}.qasm")
     kw = dict(k=K, r=d, d_factory=d, p=P, seed=seed)
     if proto == "baseline":
-        from teleportation.GateModel.Design.baseline_simulation import simulate
+        from teleportation.GateModel.old_code.pre_execution_engine.baseline_simulation import simulate
     elif proto == "pure":
-        from teleportation.GateModel.Design.simulation import simulate
+        from teleportation.GateModel.old_code.pre_execution_engine.simulation import simulate
     else:
-        from teleportation.GateModel.Design.hybrid_simulation import simulate
+        from teleportation.GateModel.old_code.pre_execution_engine.hybrid_simulation import simulate
     res = simulate(path, **kw)
     row = {"proto": proto, "circuit": name, "d": d, "seed": seed,
            "cycles": res.cycles, "rounds": res.total_rounds}
