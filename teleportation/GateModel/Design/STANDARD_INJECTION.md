@@ -92,7 +92,7 @@ These are the design decisions everything else follows from (user-specified,
    either when the measurement that *consumed* it resolves, or through the one-round
    visible `Discard` (role `in_use` for that round, free from the next). The Discard
    has two triggers with identical mechanics: losing a race when a sibling copy
-   matures first, and a scheduler-decided `Release` reclaim (§6). No site ever
+   matures first, and the scheduler-issued `Discard` action (the reclaim, §6). No site ever
    leaks: at termination every site is `free`. Asserted by `a02`, `a03`, `a11`,
    `a12`, `a13`.
 
@@ -123,7 +123,7 @@ apart.
 | `Prep` | `site, theta, job` | start preparing `|m_θ⟩` on ancilla `site` for `job` | any syndrome round; site must be `free` |
 | `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10) |
 | `Inject` | `node, mode, site, host` | expand rotation `node` in `mode`, consuming the held state on `site`. Baseline always passes `mode="standard"`, `host=None` | cycle boundaries; site must be `holding` |
-| `Release` | `site` | discard a site's state: the patch spends a one-round `Discard` (role `in_use`) and rejoins the pool the **next** round | used by the preparation policy's reclaim (§6) |
+| `Discard` | `site` | discard a site's state: the patch spends a one-round `Discard` record (role `in_use`) and rejoins the pool the **next** round | issued by the preparation policy's reclaim (§6); racing losers get the same treatment from the engine itself |
 
 `job` is always the tuple `(rotation_node, rung)` — **never an angle**. Two rotations
 that happen to want the same angle are different jobs; keying by angle once caused
@@ -271,7 +271,7 @@ cost sits.
 
 ## 6. The preparation policy (`preparation.py`, shared by both schedulers)
 
-Called every round with the free-site list. Produces `Prep`/`Release` actions.
+Called every round with the free-site list. Produces `Prep`/`Discard` actions.
 
 **Demand** (`demand(view)`): every gadget in phase `pending` (still a DAG node) or
 `need_state` (parallel ladders only), as `(ready, node, rung, theta, job)`, sorted
@@ -286,7 +286,7 @@ deadlock (observed on qft_5 at k=2 during bring-up). Hence three guards:
 1. **Lookahead is rationed:** an unready rotation may take a patch only when every
    ready one is already served.
 2. **Reclaim:** if ready demand is unserved and no patch is free, one patch held for
-   *unreachable* work is `Release`d — an unused state costs far less than a stalled
+   *unreachable* work is discarded (the `Discard` action) — an unused state costs far less than a stalled
    front. The reclaim is a **discard with the same mechanics as a racing loss**: the
    patch shows a one-round `Discard` record and rejoins the pool the *next* round,
    so the starving job's `Prep` goes out on the round after the reclaim, not in the
@@ -459,7 +459,7 @@ records · `a08` **H=0 hybrid ≡ baseline, cycle-for-cycle, same seed** · `a09
 quantization · `a10` a bound host is never idle/grabbable · `a11` allocation and
 occupancy agree (non-free site ⟺ status entry, both directions; no site leaks past
 termination) · `a12` racing loser shows one `Discard` round, then re-preppable
-mid-cycle · `a13` a `Release` reclaim is a discard (and the starvation-deadlock case
+mid-cycle · `a13` the reclaim is a discard, same one-round mechanics (and the starvation-deadlock case
 still terminates) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
 op cannot consume a reserved patch · plus 40 fuzz

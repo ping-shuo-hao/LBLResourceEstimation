@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import teleportation.GateModel.Design.execution as ex              # noqa: E402
 from teleportation.GateModel.Design.execution import (             # noqa: E402
-    run, Engine, ExecView, Prep, Run, Inject, Release,
+    run, Engine, ExecView, Prep, Run, Inject, Discard,
     FREE, PREPARING, HOLDING, IN_USE)
 from teleportation.GateModel.Design.scheduler_baseline import (    # noqa: E402
     BaselineScheduler)
@@ -492,8 +492,9 @@ def a12_racing_loser_shows_one_discard_round_then_frees():
 
 def a13_release_is_a_discard():
     """There are exactly TWO ways out of the pool: the consuming measurement
-    and the one-round Discard. A `Release` reclaim is not a third -- it is
-    the Discard's second trigger (scheduler-decided instead of race-lost),
+    and the one-round Discard. The reclaim action -- itself named `Discard`
+    -- is not a third: it is the Discard's second trigger (scheduler-decided
+    instead of race-lost),
     with identical mechanics: visible `Discard` record for one round, role
     `in_use` during it, ordinary free ancilla from the next round. The old
     shortcut -- reclaim and re-prep the same patch in the same action batch
@@ -508,7 +509,7 @@ def a13_release_is_a_discard():
     eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = HOLDING, 0.3, (0, 1)
     eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
     eng.t = 4
-    ex._apply(eng, Release(0))
+    ex._apply(eng, Discard(0))
     b = eng.status[eng.aq(0)]
     assert eng.sites[0].role == IN_USE and b is not None and \
         b.op == "Discard" and b.kind == "discard", \
@@ -550,7 +551,7 @@ def b04_reservations_are_owner_gated():
 
 
 def b03_every_action_type_is_exercised():
-    """Prep / Run / Inject all occur in a normal run; Release occurs when the
+    """Prep / Run / Inject all occur in a normal run; Discard occurs when the
     pool is tight enough for the front to reclaim a patch."""
     seen = set()
     real_apply = ex._apply

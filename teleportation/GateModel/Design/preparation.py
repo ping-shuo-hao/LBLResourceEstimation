@@ -9,7 +9,7 @@ allocate generation identically and any difference between them is confined
 to injection-mode policy.
 
 Like a scheduler, this module only reads the `ExecView` and returns actions
-(`Prep` / `Release`); it holds no handle that could mutate the run. The
+(`Prep` / `Discard`); it holds no handle that could mutate the run. The
 action types themselves are defined by `execution.py`, because the command
 vocabulary belongs to the executor that obeys it.
 
@@ -35,7 +35,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from teleportation.GateModel.Design.execution import (        # noqa: E402
-    Prep, Release, HOLDING)
+    Prep, Discard, HOLDING)
 
 
 def demand(view):
@@ -71,7 +71,7 @@ def demand(view):
 
 
 def plan_preparation(view, free, race=True):
-    """Turn demand into Prep/Release actions. Preparation is the one thing
+    """Turn demand into Prep/Discard actions. Preparation is the one thing
     not quantised to logical cycles, so this may act on any round.
 
     Two guards keep the pool out of trouble:
@@ -92,8 +92,8 @@ def plan_preparation(view, free, race=True):
     # Discard and joins the pool the NEXT round -- so it is NOT appended to
     # `free` here, and the starving job's Prep goes out on the following
     # round when free_sites() offers the patch. (It used to be reused in
-    # this same action batch; that shortcut died with the unification of
-    # Release and the racing-loser discard.)
+    # this same action batch; that shortcut died when the reclaim was
+    # unified with the racing-loser discard.)
     if unmet_ready and not free:
         for i, s in enumerate(view.sites):
             if s.role != HOLDING or s.job is None:
@@ -102,7 +102,7 @@ def plan_preparation(view, free, race=True):
             g = view.gadgets.get(owner)
             if g is None or (g["phase"] == "pending"
                              and owner not in view.dag.front):
-                acts.append(Release(i))
+                acts.append(Discard(i))
                 break
 
     for ready, j, rung, theta, job in dem:                 # one copy each

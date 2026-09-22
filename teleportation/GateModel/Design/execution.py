@@ -19,14 +19,16 @@ outcome is in. There is no speculation. The cost is that the full preparation
 latency lands on the critical path of every correction; the benefit is that
 the pool is never occupied by states that turn out to be unnecessary.
 
-**An ancilla's life is ended by a measurement, not by a timer.** A site goes
-`preparing` -> `holding` -> `in_use` -> `free`, and the step back to `free`
-happens when the measurement that consumed it *resolves*, never when some
-duration expires. Racing siblings are the one exception: when one site wins,
-the others are reset immediately, because their state is no longer wanted.
-Sites are keyed by ``(node, rung)`` rather than by angle -- two rotations
-needing the same angle are two different jobs, and finishing one must not
-reclaim the other's state.
+**An ancilla's life ends at a measurement or a discard -- nothing else.** A
+site goes `preparing` -> `holding` -> `in_use` -> `free`, and the step back
+to `free` happens either when the measurement that consumed it *resolves*,
+or through the visible one-round ``Discard`` (role `in_use` for that round,
+free from the next). The Discard has two triggers with identical mechanics:
+losing a race when a sibling copy matures first, and the scheduler-issued
+``Discard`` action (the preparation policy's reclaim). Sites are keyed by
+``(node, rung)`` rather than by angle -- two rotations needing the same
+angle are two different jobs, and finishing one must not reclaim the
+other's state.
 
 **A gadget is expanded into the DAG, not simulated beside it.** When the
 scheduler picks a mode for a rotation, the engine replaces that node with the
@@ -115,8 +117,11 @@ Run = namedtuple("Run", "node")
 #: Cycle boundaries only.
 Inject = namedtuple("Inject", "node mode site host")
 
-#: abandon a site's state and return it to the pool (racing losers).
-Release = namedtuple("Release", "site")
+#: discard a site's state: the patch spends a visible one-round Discard
+#: (role in_use) and rejoins the pool the NEXT round. Issued by the
+#: preparation policy's reclaim; racing losers get the same treatment
+#: from the engine itself.
+Discard = namedtuple("Discard", "site")
 
 
 # ---------------------------------------------------------------------------
@@ -803,14 +808,13 @@ def _apply(eng, act):
         _do_run(eng, act)
     elif isinstance(act, Inject):
         _do_inject(eng, act)
-    elif isinstance(act, Release):
-        # A reclaim is a DISCARD, not a third way out of the pool (user
-        # decision, 2026-09-22). There are exactly two exits: the consuming
+    elif isinstance(act, Discard):
+        # There are exactly two exits from the pool: the consuming
         # measurement, and the one-round Discard -- which has two triggers,
-        # losing a race and this scheduler-decided reclaim. The patch spends
-        # the same visible Discard round as a racing loser and is an
-        # ordinary free ancilla from the NEXT round; it can no longer be
-        # re-prepped in the same round it was reclaimed.
+        # losing a race and this scheduler-decided reclaim (user decision,
+        # 2026-09-22; the action is NAMED Discard for that reason). The
+        # patch spends the visible Discard round and is an ordinary free
+        # ancilla from the NEXT round.
         i = act.site
         eng.release(eng.aq(i))
         eng.sites[i].role, eng.sites[i].theta, eng.sites[i].job = \
