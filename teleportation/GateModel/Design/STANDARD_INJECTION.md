@@ -125,7 +125,7 @@ apart.
 | `Prep` | `site, theta, job` | start preparing `|m_θ⟩` on ancilla `site` for `job` | any syndrome round; site must be `free` |
 | `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10) |
 | `Inject` | `node, mode, site, host` | expand rotation `node` in `mode`, consuming the held state on `site`. Baseline always passes `mode="standard"`, `host=None` | cycle boundaries; site must be `holding` |
-| `Discard` | `site` | discard a site's state: the patch spends a one-round `Discard` record (role `in_use`) and rejoins the pool the **next** round | issued by the preparation policy's reclaim (§6); racing losers get the same treatment from the engine itself |
+| `Discard` | `site` | discard a site's state: the patch spends a one-round `Discard` record (role `in_use`) and rejoins the pool the **next** round | site must be `preparing` or `holding` — an `in_use` state is committed to its injection and exits only through its measurement. Issued by the preparation policy's reclaim (§6); racing losers get the same treatment from the engine itself |
 
 `job` is always the tuple `(rotation_node, rung)` — **never an angle**. Two rotations
 that happen to want the same angle are different jobs; keying by angle once caused

@@ -554,6 +554,36 @@ def b04_reservations_are_owner_gated():
     raise AssertionError("a foreign op consumed a reserved patch")
 
 
+def b05_discard_only_touches_preparing_or_holding():
+    """A discard may hit a state being prepared or held -- never a site
+    that is `in_use` (its state is committed to an injection, whose
+    measurement is the only exit) and never a `free` site (nothing there
+    to discard). Both real triggers filter correctly by construction; the
+    engine asserts so a scheduler that does not fails loudly instead of
+    cancelling a measurement mid-flight."""
+    c = build(1, "rz(0.3) q[0];\n")
+    for role, prime in ((IN_USE, True), (FREE, False)):
+        eng = Engine(c, k=2, r=17, seed=0)
+        if prime:
+            eng.sites[0].role = IN_USE
+            eng.occupy(eng.aq(0), "MZ(1)", 16, kind="meas", meas=0, owner=0)
+        try:
+            ex._apply(eng, Discard(0))
+        except AssertionError as e:
+            assert "only a preparing or holding" in str(e)
+            CASES_INC()
+            continue
+        raise AssertionError(f"Discard accepted on a {role} site")
+    # and the legal case still works
+    eng = Engine(c, k=2, r=17, seed=0)
+    eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = \
+        HOLDING, 0.3, (0, 1)
+    eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
+    ex._apply(eng, Discard(0))
+    assert eng.status[eng.aq(0)].op == "Discard"
+    CASES_INC()
+
+
 def b03_every_action_type_is_exercised():
     """Prep / Run / Inject all occur in a normal run; Discard occurs when the
     pool is tight enough for the front to reclaim a patch."""

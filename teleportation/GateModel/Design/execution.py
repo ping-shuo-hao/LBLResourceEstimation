@@ -602,9 +602,20 @@ def _discard_site(eng, i, trigger):
     `trigger` is "race" or "reclaim" and affects ONLY which counter is
     bumped. If you ever need a third reason to discard, add a trigger name
     here rather than a new copy of these four lines somewhere else.
+
+    Only a state still being PREPARED or HELD may be discarded. Once a site
+    is `in_use` its state is committed to an injection, and that injection's
+    measurement is the only exit -- discarding it would silently cancel a
+    measurement mid-flight and strand the owning gadget. A `free` site has
+    nothing to discard. Both real triggers respect this by construction
+    (racing filters on preparing/holding, the reclaim on holding); the
+    assertion is for the scheduler that does not.
     """
-    eng.release(eng.aq(i))
     s = eng.sites[i]
+    assert s.role in (PREPARING, HOLDING), \
+        f"discard on a {s.role!r} site {i}: only a preparing or holding " \
+        f"state may be discarded"
+    eng.release(eng.aq(i))
     s.role, s.theta, s.job = IN_USE, None, None
     eng.occupy(eng.aq(i), "Discard", 0, kind="discard")
     key = "racing_resets" if trigger == "race" else "reclaims"
