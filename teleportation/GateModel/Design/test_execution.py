@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import teleportation.GateModel.Design.execution as ex              # noqa: E402
 from teleportation.GateModel.Design.execution import (             # noqa: E402
-    run, Engine, ExecView, Prep, Run, Inject, Discard,
+    run, Engine, ExecView, Prep, Run, Inject,
     FREE, PREPARING, HOLDING, IN_USE)
 from teleportation.GateModel.Design.scheduler_baseline import (    # noqa: E402
     BaselineScheduler)
@@ -532,43 +532,41 @@ def a12_racing_loser_shows_one_discard_round_then_frees():
     CASES += 2
 
 
-def a13_release_is_a_discard():
-    """There are exactly TWO ways out of the pool: the consuming measurement
-    and the one-round Discard. The reclaim action -- itself named `Discard`
-    -- is not a third: it is the Discard's second trigger (scheduler-decided
-    instead of race-lost),
-    with identical mechanics: visible `Discard` record for one round, role
-    `in_use` during it, ordinary free ancilla from the next round. The old
-    shortcut -- reclaim and re-prep the same patch in the same action batch
-    -- is gone with it.
+def a13_deadlock_free_without_a_reclaim():
+    """The reclaim was REMOVED (user decision, 2026-09-22, cost known): a
+    starving front cannot deadlock without one, because (a) a failed
+    injection frees its own patch in the same round its correction appears
+    -- retire and interpret both precede decide -- so corrections always
+    find ready-first service; and (b) a job blocked behind rotation X
+    always has a higher node id than X, so under (ready, id) order it can
+    only receive a patch while X already holds one, and X loses its state
+    only by consuming it. ~1160 no-reclaim runs: zero deadlocks. What the
+    reclaim bought was LATENCY on tight pools (up to ~22% on vqe_su2_4),
+    knowingly given up for model purity.
 
-    Part 2 re-runs the circuit whose starvation deadlock motivated the
-    reclaim (qft_5 at k = 2): the one-round delay must not bring the
-    deadlock back."""
-    c = build(1, "rz(0.3) q[0];\nh q[0];\n")
-    eng = Engine(c, k=2, r=9, seed=0)
-    # a held state whose owner is unreachable, reclaimed by the scheduler
-    eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = HOLDING, 0.3, (0, 1)
-    eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
-    eng.t = 4
-    ex._apply(eng, Discard(0))
-    b = eng.status[eng.aq(0)]
-    assert eng.sites[0].role == IN_USE and b is not None and \
-        b.op == "Discard" and b.kind == "discard", \
-        f"reclaim is not a discard: role={eng.sites[0].role}, entry={b}"
-    assert eng.stats.get("reclaims") == 1
-    b.remaining -= 1                        # the discard round elapses
-    eng.t = 5
-    ex._retire(eng)
-    assert eng.sites[0].role == FREE and eng.status[eng.aq(0)] is None
-    ex._do_prep(eng, Prep(0, 0.7, (0, 2)))    # next round: normal ancilla
-    assert eng.sites[0].role == PREPARING
-    CASES_INC()
+    This test pins the strongest cases: the circuit whose bring-up deadlock
+    originally motivated the reclaim, at pool sizes and seeds where it used
+    to fire hard (baseline AND hybrid, whose frame stalls delay correction
+    creation past the patch-free round -- the case with no clean proof).
+    It also asserts the vocabulary really is reclaim-free: the preparation
+    policy emits only Prep.
+    """
+    from teleportation.GateModel.Design.preparation import plan_preparation
 
-    # part 2: the deadlock case that motivated the reclaim still terminates
-    res = go("data/circuits/mqt/Clifford+Rz/qft_5.qasm",
-             BaselineScheduler(), k=2, r=17, seed=0, max_rounds=2_000_000)
-    assert res.cycles > 0
+    for proto in (BaselineScheduler, HybridScheduler):
+        for c, k, seed in (("qft_5", 2, 0), ("qft_5", 3, 3),
+                           ("qft_5", 8, 0), ("vqe_su2_4", 4, 1),
+                           ("vqe_su2_4", 3, 0)):
+            res = go(f"data/circuits/mqt/Clifford+Rz/{c}.qasm",
+                     proto(), k=k, r=17, seed=seed, max_rounds=2_000_000)
+            assert res.cycles > 0
+            assert "reclaims" not in res.stats
+
+    # the policy's whole output is Prep -- nothing else exists to emit
+    c = build(1, "rz(0.3) q[0];\nh q[0];\nrz(0.5) q[0];\n")
+    eng = Engine(c, k=2, r=17, seed=0)
+    acts = plan_preparation(ExecView(eng), [0, 1])
+    assert acts and all(isinstance(a, Prep) for a in acts), acts
 
 
 def b04_reservations_are_owner_gated():
@@ -599,8 +597,10 @@ def b05_discard_only_touches_preparing_or_holding():
     that is `in_use` (its state is committed to an injection, whose
     measurement is the only exit) and never a `free` site (nothing there
     to discard). Both real triggers filter correctly by construction; the
-    engine asserts so a scheduler that does not fails loudly instead of
-    cancelling a measurement mid-flight."""
+    engine asserts so any future caller that does not filter fails loudly
+    instead of cancelling a measurement mid-flight. Exercised through
+    _discard_site directly -- the single discard function, whose only
+    caller is the racing-loser path."""
     c = build(1, "rz(0.3) q[0];\n")
     for role, prime in ((IN_USE, True), (FREE, False)):
         eng = Engine(c, k=2, r=17, seed=0)
@@ -608,19 +608,20 @@ def b05_discard_only_touches_preparing_or_holding():
             eng.sites[0].role = IN_USE
             eng.occupy(eng.aq(0), "MZ(1)", 16, kind="meas", meas=0, owner=0)
         try:
-            ex._apply(eng, Discard(0))
+            ex._discard_site(eng, 0)
         except AssertionError as e:
             assert "only a preparing or holding" in str(e)
             CASES_INC()
             continue
-        raise AssertionError(f"Discard accepted on a {role} site")
+        raise AssertionError(f"discard accepted on a {role} site")
     # and the legal case still works
     eng = Engine(c, k=2, r=17, seed=0)
     eng.sites[0].role, eng.sites[0].theta, eng.sites[0].job = \
         HOLDING, 0.3, (0, 1)
     eng.occupy(eng.aq(0), "holding Rz(0.300)", None, kind="hold", owner=0)
-    ex._apply(eng, Discard(0))
+    ex._discard_site(eng, 0)
     assert eng.status[eng.aq(0)].op == "Discard"
+    assert eng.stats["racing_resets"] == 1
     CASES_INC()
 
 
@@ -687,8 +688,8 @@ def b06_reviewer_audit_2026_09_22():
     assert eng.sites[0].role == IN_USE, "committed state still 'holding'"
     assert ExecView(eng).ancilla_status()[0] == "injecting"
     try:
-        ex._apply(eng, Discard(0))
-        raise AssertionError("Discard accepted on a committed state")
+        ex._discard_site(eng, 0)
+        raise AssertionError("discard accepted on a committed state")
     except AssertionError as e:
         assert "only a preparing or holding" in str(e)
 
@@ -714,8 +715,7 @@ def b06_reviewer_audit_2026_09_22():
     for bad in (Inject(0, "banana", 0, None),      # unknown mode
                 Inject(99, "standard", 0, None),   # not a rotation
                 Prep(1, 0.5, (999, 1)),            # job for nothing
-                Prep(1, float("nan"), (0, 1)),     # bad angle
-                Discard(9)):                       # site out of range
+                Prep(1, float("nan"), (0, 1))):    # bad angle
         try:
             ex._apply(eng, bad)
             raise AssertionError(f"accepted invalid action {bad!r}")
@@ -754,8 +754,9 @@ def b06_reviewer_audit_2026_09_22():
 
 
 def b03_every_action_type_is_exercised():
-    """Prep / Run / Inject all occur in a normal run; Discard occurs when the
-    pool is tight enough for the front to reclaim a patch."""
+    """Prep / Run / Inject — the complete action vocabulary — all occur in a
+    normal run. (Discard is not an action: the only discard trigger is the
+    engine-internal racing-loser path.)"""
     seen = set()
     real_apply = ex._apply
 

@@ -9,8 +9,8 @@ allocate generation identically and any difference between them is confined
 to injection-mode policy.
 
 Like a scheduler, this module only reads the `ExecView` and returns actions
-(`Prep` / `Discard`); it holds no handle that could mutate the run. The
-action types themselves are defined by `execution.py`, because the command
+(`Prep` only); it holds no handle that could mutate the run. The action
+types themselves are defined by `execution.py`, because the command
 vocabulary belongs to the executor that obeys it.
 
 The policy under scarcity (fewer sites than pending rotations):
@@ -20,11 +20,24 @@ The policy under scarcity (fewer sites than pending rotations):
   2. one copy per job before any duplicates;
   3. lookahead is rationed -- buried work gets a patch only when every ready
      rotation is served;
-  4. reclaim -- if the front is starving and no patch is free, a patch held
-     for unreachable work is discarded (the same visible one-round Discard
-     as a racing loser; the patch rejoins the pool the next round);
-  5. racing duplicates only for ready jobs, only while every copy is still
+  4. racing duplicates only for ready jobs, only while every copy is still
      in flight, capped at floor(E_prep / r) copies.
+
+There is deliberately NO reclaim (removed 2026-09-22, user decision, with
+the cost known). Liveness never needed one: a FAILED injection frees its
+own patch in the same round its correction appears (retire and interpret
+both precede decide), so corrections always find ready-first service; and
+a job blocked behind rotation X always has a higher node id than X, so
+under (ready, id) order it can only take a patch while X already holds
+one. ~1160 no-reclaim runs across both schedulers: zero deadlocks. The
+reclaim WAS, however, a latency optimization -- discarding a buried hold
+to serve a starving front now instead of waiting for the next natural
+free. Measured cost of removal (clean 10-seed means): ~16-22% longer
+makespans on rotation-dense tight pools (vqe_su2_4 at k=3/4, where it
+fired ~9-15 times per run), ~3-8% on qft_5/qft_8 at small k, ~0
+elsewhere. Removed anyway for model purity: an ancilla exits the pool
+only through its measurement or a racing discard. If a deadlock is ever
+constructed, the engine's runaway guard reports it loudly.
 """
 
 from __future__ import annotations
@@ -34,8 +47,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from teleportation.GateModel.Design.execution import (        # noqa: E402
-    Prep, Discard, HOLDING)
+from teleportation.GateModel.Design.execution import Prep     # noqa: E402
 
 
 def demand(view):
@@ -74,36 +86,15 @@ def plan_preparation(view, free, race=True):
     """Turn demand into Prep/Discard actions. Preparation is the one thing
     not quantised to logical cycles, so this may act on any round.
 
-    Two guards keep the pool out of trouble:
-
-      * lookahead is rationed -- a rotation that is not yet reachable may only
-        take a patch once every reachable one has been served, so speculation
-        about *position* never starves the front;
-      * if reachable work is still unserved and no patch is free, a patch
-        held for unreachable work is handed back. Its state is discarded, but
-        an unused state costs far less than a stalled front.
+    One guard keeps the pool out of trouble: lookahead is rationed -- a
+    rotation that is not yet reachable may only take a patch once every
+    reachable one has been served, so speculation about *position* never
+    starves the front. (A reclaim guard used to sit here too; the module
+    docstring records why it was removed and what it cost.)
     """
     acts = []
     dem = demand(view)
     unmet_ready = [e for e in dem if e[0] and not view.sites_for(e[4])]
-
-    # Reclaim a patch held for work that cannot start, if the front needs
-    # one. A reclaim is a DISCARD: the patch spends a visible one-round
-    # Discard and joins the pool the NEXT round -- so it is NOT appended to
-    # `free` here, and the starving job's Prep goes out on the following
-    # round when free_sites() offers the patch. (It used to be reused in
-    # this same action batch; that shortcut died when the reclaim was
-    # unified with the racing-loser discard.)
-    if unmet_ready and not free:
-        for i, s in enumerate(view.sites):
-            if s.role != HOLDING or s.job is None:
-                continue
-            owner = s.job[0]
-            g = view.gadgets.get(owner)
-            if g is None or (g["phase"] == "pending"
-                             and owner not in view.dag.front):
-                acts.append(Discard(i))
-                break
 
     for ready, j, rung, theta, job in dem:                 # one copy each
         if not free:

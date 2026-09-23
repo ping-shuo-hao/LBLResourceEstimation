@@ -23,9 +23,11 @@ the pool is never occupied by states that turn out to be unnecessary.
 site goes `preparing` -> `holding` -> `in_use` -> `free`, and the step back
 to `free` happens either when the measurement that consumed it *resolves*,
 or through the visible one-round ``Discard`` (role `in_use` for that round,
-free from the next). The Discard has two triggers with identical mechanics:
-losing a race when a sibling copy matures first, and the scheduler-issued
-``Discard`` action (the preparation policy's reclaim). Sites are keyed by
+free from the next). The Discard's only trigger is losing a race, when a
+sibling copy of the same job matures first; there is no scheduler-issued
+discard (the reclaim was removed 2026-09-22, user decision -- see
+preparation.py for the liveness argument and the measured latency cost
+that was accepted). Sites are keyed by
 ``(node, rung)`` rather than by angle -- two rotations needing the same
 angle are two different jobs, and finishing one must not reclaim the
 other's state.
@@ -117,13 +119,6 @@ Run = namedtuple("Run", "node")
 #: held state on ``site`` (and binding ``host`` for the parallel mode).
 #: Cycle boundaries only.
 Inject = namedtuple("Inject", "node mode site host")
-
-#: discard a site's state: the patch spends a visible one-round Discard
-#: (role in_use) and rejoins the pool the NEXT round. Issued by the
-#: preparation policy's reclaim; racing losers get the same treatment
-#: from the engine itself.
-Discard = namedtuple("Discard", "site")
-
 
 # ---------------------------------------------------------------------------
 # status list
@@ -685,25 +680,27 @@ def _retire(eng):
                        owner=site.job[0] if site.job else None)
 
 
-def _discard_site(eng, i, trigger):
-    """THE discard path -- both triggers land here, by design (user spec,
-    2026-09-22: losing a race and a scheduler-issued ``Discard`` are the
-    same activity and must free the same way). The patch spends a visible
-    one-round ``Discard`` record (role `in_use` for that round, so it can
-    be neither offered nor double-booked) and is freed by the single
-    kind-"discard" retirement branch in `_retire` on the next round.
+def _discard_site(eng, i):
+    """THE discard path. Its only trigger is losing a race (a sibling copy
+    of the same job matured first); a scheduler-issued reclaim used to be
+    the second trigger and was removed 2026-09-22 (user decision; it was a
+    latency optimization, not a liveness need -- preparation.py records the
+    measured cost). If a new reason to discard ever appears, it must call
+    THIS function rather than copy these four lines -- one activity, one
+    code path (user spec).
 
-    `trigger` is "race" or "reclaim" and affects ONLY which counter is
-    bumped. If you ever need a third reason to discard, add a trigger name
-    here rather than a new copy of these four lines somewhere else.
+    The patch spends a visible one-round ``Discard`` record (role `in_use`
+    for that round, so it can be neither offered nor double-booked) and is
+    freed by the single kind-"discard" retirement branch in `_retire` on
+    the next round.
 
     Only a state still being PREPARED or HELD may be discarded. Once a site
     is `in_use` its state is committed to an injection, and that injection's
     measurement is the only exit -- discarding it would silently cancel a
     measurement mid-flight and strand the owning gadget. A `free` site has
-    nothing to discard. Both real triggers respect this by construction
-    (racing filters on preparing/holding, the reclaim on holding); the
-    assertion is for the scheduler that does not.
+    nothing to discard. The racing trigger respects this by construction
+    (it filters on preparing/holding); the assertion is for any future
+    caller that does not.
     """
     s = eng.sites[i]
     assert s.role in (PREPARING, HOLDING), \
@@ -712,8 +709,7 @@ def _discard_site(eng, i, trigger):
     eng.release(eng.aq(i))
     s.role, s.theta, s.job = IN_USE, None, None
     eng.occupy(eng.aq(i), "Discard", 0, kind="discard")
-    key = "racing_resets" if trigger == "race" else "reclaims"
-    eng.stats[key] = eng.stats.get(key, 0) + 1
+    eng.stats["racing_resets"] += 1
 
 
 def _prep_done(eng, q, b):
@@ -736,7 +732,7 @@ def _prep_done(eng, q, b):
                owner=site.job[0] if site.job else None)
     for m, other in enumerate(eng.sites):
         if m != i and other.job == site.job and other.role in (PREPARING, HOLDING):
-            _discard_site(eng, m, "race")
+            _discard_site(eng, m)
 
 
 def _gate_done(eng, node):
@@ -930,11 +926,6 @@ def _apply(eng, act):
         _do_run(eng, act)
     elif isinstance(act, Inject):
         _do_inject(eng, act)
-    elif isinstance(act, Discard):
-        # The scheduler-issued trigger of the ONE discard path; racing
-        # losers reach the same function from _prep_done. See _discard_site.
-        assert 0 <= act.site < eng.k, f"Discard: site {act.site} out of range"
-        _discard_site(eng, act.site, "reclaim")
     else:
         raise TypeError(f"unknown action {act!r}")
 

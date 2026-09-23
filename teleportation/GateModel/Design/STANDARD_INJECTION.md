@@ -22,7 +22,7 @@ there for what each archived file was and why you might come back for it).
 | `execution.py` | **the engine.** Owns all mutable state: the clock, the per-qubit status list, the mutable DAG, the ancilla pool, the Pauli frame, measurement sampling. Takes commands and changes state — it never plans anything. Also defines the action vocabulary and the output types `Record` / `ExecResult`. |
 | `preparation.py` | **resource-state generation planning**, shared by both schedulers: `demand()` + `plan_preparation()`. Planning code, so it lives outside the engine; like a scheduler it only reads the view and returns actions. |
 | `scheduler_baseline.py` | **the standard-injection policy.** Reads a view, returns actions. ~90 lines; the whole baseline "algorithm" is `BaselineScheduler.decide()`. |
-| `test_execution.py` | 229 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
+| `test_execution.py` | 237 cases. Every design rule below has a scenario asserting it directly. Run after **any** change to the engine or a scheduler. |
 | `angles.py` | the single angle-classification policy (`clifford` / `tlike` / `general`), one tolerance knob. Nothing else may own a threshold. |
 | `Gate_tracking.py` | compile pass: criterion sets `f_i`, frame labels, t-like decomposition (`sign`, `cliff_k`). |
 | `rz_factory.py` | RESCQ-port resource-state factory: stochastic preparation durations. |
@@ -90,13 +90,13 @@ These are the design decisions everything else follows from (user-specified,
 2. **An ancilla's life ends at a measurement or a discard — nothing else.** A site
    moves `free → preparing → holding → in_use → free`, and the last step happens
    either when the measurement that *consumed* it resolves, or through the one-round
-   visible `Discard` (role `in_use` for that round, free from the next). The Discard
-   has two triggers and **one code path** — losing a race and the scheduler-issued
-   `Discard` action (the reclaim, §6) both call `_discard_site()`, differing only in
-   which counter they bump, and both free through the same kind-`discard`
-   retirement in `_retire`. A third reason to discard gets a new trigger name
-   there, never a new copy of the logic. No site ever leaks: at termination every
-   site is `free`. Asserted by `a02`, `a03`, `a11`, `a12`, `a13`.
+   visible `Discard` (role `in_use` for that round, free from the next). The
+   Discard's **only trigger is losing a race** — a sibling copy of the same job
+   matured first — and its only implementation is `_discard_site()`; any future
+   reason to discard must call that function, never copy it. There is **no
+   scheduler-issued discard**: the reclaim was removed (2026-09-22, user decision,
+   cost known — see §6). No site ever leaks: at termination every site is `free`.
+   Asserted by `a02`, `a03`, `a11`, `a12`, `a13`.
 
 3. **Gadgets are expanded into the DAG, not simulated beside it.** A mode decision
    replaces the rotation node with the operations that mode performs; a correction is
@@ -127,7 +127,6 @@ apart.
 | `Prep` | `site, theta, job` | start preparing `|m_θ⟩` on ancilla `site` for `job` | any syndrome round; site must be `free` |
 | `Run` | `node` | start a ready DAG node whose qubits are free | cycle boundaries (scheduler's responsibility, see §10); the node must be in the front — unready nodes are refused |
 | `Inject` | `node, mode, site, host` | expand rotation `node` in `mode`, consuming the held state on `site`. Baseline always passes `mode="standard"`, `host=None` | cycle boundaries; site must be `holding` |
-| `Discard` | `site` | discard a site's state: the patch spends a one-round `Discard` record (role `in_use`) and rejoins the pool the **next** round | site must be `preparing` or `holding` — an `in_use` state is committed to its injection and exits only through its measurement. Issued by the preparation policy's reclaim (§6); racing losers get the same treatment from the engine itself |
 
 `job` is always the tuple `(rotation_node, rung)` — **never an angle**. Two rotations
 that happen to want the same angle are different jobs; keying by angle once caused
@@ -286,20 +285,32 @@ Called every round with the free-site list. Produces `Prep`/`Discard` actions.
 ones still behind a dependency, then by node id.
 
 The ready-first order is not cosmetic. A state prepared for a rotation buried in the
-graph occupies its patch until that rotation becomes reachable; with a small pool a
-couple of such commitments can hold **every** patch while the front starves — a true
-deadlock (observed on qft_5 at k=2 during bring-up). Hence three guards:
+graph occupies its patch until that rotation becomes reachable; under the *original
+naive id-only ordering* a small pool could commit **every** patch to buried work
+while the front starved — a true deadlock, observed on qft_5 at k=2 during bring-up.
+Two guards remain:
 
 1. **Lookahead is rationed:** an unready rotation may take a patch only when every
    ready one is already served.
-2. **Reclaim:** if ready demand is unserved and no patch is free, one patch held for
-   *unreachable* work is discarded (the `Discard` action) — an unused state costs far less than a stalled
-   front. The reclaim is a **discard with the same mechanics as a racing loss**: the
-   patch shows a one-round `Discard` record and rejoins the pool the *next* round,
-   so the starving job's `Prep` goes out on the round after the reclaim, not in the
-   same action batch (`a13`, which also re-runs the qft_5 k = 2 deadlock case to
-   show the one-round delay does not bring the starvation deadlock back).
-3. **One copy per job first**, racing duplicates only afterwards.
+2. **One copy per job first**, racing duplicates only afterwards.
+
+**There is deliberately no reclaim — removed with its cost known** (2026-09-22,
+user decision). Liveness never needed it: a *failed* injection frees its own patch
+in the same round its correction appears (retire and interpret precede decide), so
+corrections always find ready-first service; and a job blocked behind rotation X
+always has a higher node id than X, so under (ready, id) order it can only receive
+a patch while X already holds one. ~1,160 no-reclaim runs across both schedulers:
+zero deadlocks (`a13` pins the hardest cases, including hybrid frame-stall
+configs, which have no clean proof). The reclaim **was a latency optimization**:
+discarding a buried hold serves a starving front immediately instead of waiting
+for the next natural free. Measured cost of removal (clean 10-seed means):
+**+16–22%** makespan on rotation-dense tight pools (vqe_su2_4 at k = 3/4, where
+it fired ~9–15 times per run), +3–8% on qft_5/qft_8 at small k, ~0 elsewhere —
+accepted for model purity. A cautionary note for posterity: an earlier
+"removal costs nothing" measurement was an artifact of monkeypatching inside
+multiprocessing workers, which contaminated the with-reclaim arm; the giveaway
+was the with-arm reporting zero reclaim firings. Compare code states across
+processes, never by patching shared workers.
 
 **Racing:** spare sites may duplicate the preparation of a *ready* job, capped at
 `max(1, ⌊E_prep(θ)/r⌋)` total copies, and **only while every existing copy is still
@@ -436,8 +447,7 @@ deleted an `rz(8e-10)` no run parameter could bring back.) Invalid parameters (`
   non-measurement op. Available, by definition, at the end of the measuring cycle.
 
 `stats`: `preps`, `std_rungs`, `par_rungs`, `par_grants`, `corrections`,
-`racing_resets` (discards triggered by losing a race), `reclaims` (discards
-triggered by the scheduler's `Discard` action; key present once one occurs),
+`racing_resets` (discards — losing a race is the only trigger),
 `frame_stall_rounds`, plus:
 
 - `bits` — `list[BitEvent]`: every drawn bit with round, node, kind
@@ -454,7 +464,7 @@ triggered by the scheduler's `Discard` action; key present once one occurs),
 
 ```bash
 # the verification gate — run after ANY engine/scheduler change
-python teleportation/GateModel/Design/test_execution.py   # 229 cases, ALL PASSED
+python teleportation/GateModel/Design/test_execution.py   # 237 cases, ALL PASSED
 
 # a quick run
 python - <<'EOF'
@@ -474,8 +484,9 @@ records · `a08` **H=0 hybrid ≡ baseline, cycle-for-cycle, same seed** · `a09
 quantization · `a10` a bound host is never idle/grabbable · `a11` allocation and
 occupancy agree (non-free site ⟺ status entry, both directions; no site leaks past
 termination) · `a12` racing loser shows one `Discard` round, then re-preppable
-mid-cycle · `a13` the reclaim is a discard, same one-round mechanics (and the starvation-deadlock case
-still terminates) · `b01` view cannot mutate
+mid-cycle · `a13` deadlock-free with no reclaim (the original starvation case and
+the heaviest former-reclaim configs, both schedulers; the preparation policy emits
+only `Prep`) · `b01` view cannot mutate
 · `b02` double-booking rejected · `b03` all action types exercised · `b04` a foreign
 op cannot consume a reserved patch · `b05` a discard may only hit a `preparing` or
 `holding` site · `b06` the 2026-09-22 external audit, one scenario per finding
