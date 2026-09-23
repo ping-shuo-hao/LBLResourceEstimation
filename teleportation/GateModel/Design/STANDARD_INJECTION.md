@@ -277,30 +277,36 @@ cost sits.
 
 ## 6. The preparation policy (`preparation.py`, shared by both schedulers)
 
-Called every round with the free-site list. Produces `Prep`/`Discard` actions.
+Called every round with the free-site list. Produces `Prep` actions only.
 
 **Demand** (`demand(view)`): every gadget in phase `pending` (still a DAG node) or
 `need_state` (parallel ladders only), as `(ready, node, rung, theta, job)`, sorted
-**ready-first** — rotations the DAG can start *right now* (in `dag.front`) before
-ones still behind a dependency, then by **critical path** — the longest remaining
-chain (`view.prio`: the live graph's coheight, or the expansion-time snapshot for a
-mid-ladder gadget) first. Node id is only a deterministic tiebreak between equal
-chains; it carries no priority.
+in **pure critical-path order** — the longest remaining chain (`view.prio`: the
+live graph's coheight, or the expansion-time snapshot for a mid-ladder gadget)
+first, wherever it sits in the graph. Node id is only a deterministic tiebreak
+between equal chains. **Front membership does not order the list**: ready-first
+rationing was removed (2026-09-23, user decision) after the deadlock it once
+guarded against was shown impossible without it; the `ready` flag survives in
+each entry solely as *racing eligibility*. One rule remains: **one copy per job
+first**, racing duplicates only afterwards.
 
-The ready-first order is not cosmetic. A state prepared for a rotation buried in the
-graph occupies its patch until that rotation becomes reachable; under the *original
-naive id-only ordering* a small pool could commit **every** patch to buried work
-while the front starved — a true deadlock, observed on qft_5 at k=2 during bring-up.
-Two guards remain:
-
-1. **Lookahead is rationed:** an unready rotation may take a patch only when every
-   ready one is already served.
-2. **One copy per job first**, racing duplicates only afterwards.
+Why no rationing is safe — the ancestor-climb argument: the order is
+ancestor-monotone (an ancestor's remaining chain is strictly longer than any
+descendant's), so when any site was assigned, every unserved pending
+rotation-ancestor of its owner was served first. In a hypothetically stuck state
+the holders' ancestor chains climb, through strictly increasing priority, to a
+holder with *no* pending rotation ancestors — whose only blockers are Cliffords,
+which need no ancillas and always execute — so it injects, its measurement frees
+a site, and the state was not stuck. (The bring-up deadlock on qft_5 k=2 arose
+under the original naive id-only ordering, which is not ancestor-monotone-served;
+128 no-ready-first runs down to k = 1, both schedulers: zero deadlocks. Measured
+effect of removal: ~5–10% *better* at k = 1, ~3–7% worse at k = 2–3, ~0 at
+larger pools.)
 
 **There is deliberately no reclaim — removed with its cost known** (2026-09-22,
 user decision). Liveness never needed it: a *failed* injection frees its own patch
 in the same round its correction appears (retire and interpret precede decide), so
-corrections always find ready-first service; and a job blocked behind rotation X
+corrections immediately compete at their chain's priority; and a job blocked behind rotation X
 sorts after X in the ancestor-monotone service order — an ancestor's remaining
 chain is strictly longer than any descendant's — so it can only receive a patch
 while X already holds one (the property held for the earlier id order and holds
@@ -521,8 +527,11 @@ cheap correctness check available here.
    left the status entry behind and blocked the wire forever.
 2. **Fire completion hooks against a settled state.** The two-pass `_retire` (§4).
    Any new hook goes in pass 2.
-3. **Ration preparation lookahead.** Deep-DAG demand can starve the front into a
-   real deadlock (§6). If you change `demand()` ordering, re-run the qft_5 k=2 case.
+3. **Keep the service order ancestor-monotone.** The no-rationing, no-reclaim
+   liveness argument (§6) rests entirely on ancestors sorting before descendants —
+   true for critical-path order, false for arbitrary orders (the bring-up deadlock
+   arose under one). If you change `demand()` ordering, prove monotonicity or
+   re-run the qft_5 k=1/k=2 cases.
 4. **Termination must ignore leftover `hold`s.** A no-speculation engine can
    legitimately finish with matured-but-unused states on sites.
 5. **Key sites by `(node, rung)`, never by angle** (`a04`).

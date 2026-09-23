@@ -15,24 +15,25 @@ vocabulary belongs to the executor that obeys it.
 
 The policy under scarcity (fewer sites than pending rotations):
 
-  1. ready-first, then CRITICAL-PATH: rotations the DAG can start NOW
-     outrank rotations still behind a dependency, and within each class the
-     longest remaining chain is served first (node id only breaks ties);
+  1. PURE CRITICAL-PATH order: the longest remaining chain is served
+     first, wherever it sits in the graph (node id only breaks ties;
+     front membership carries no ordering weight);
   2. one copy per job before any duplicates;
-  3. lookahead is rationed -- buried work gets a patch only when every ready
-     rotation is served;
-  4. racing duplicates only for ready jobs, only while every copy is still
+  3. racing duplicates only for front jobs, only while every copy is still
      in flight, capped at floor(E_prep / r) copies.
 
-There is deliberately NO reclaim (removed 2026-09-22, user decision, with
-the cost known). Liveness never needed one: a FAILED injection frees its
-own patch in the same round its correction appears (retire and interpret
-both precede decide), so corrections always find ready-first service; and
-the service order is ancestor-monotone -- an ancestor's remaining chain
-is strictly longer than any descendant's, so a job blocked behind X sorts
-after X and can only take a patch while X already holds one (this held
-for the earlier id order exactly as it holds for the critical-path
-order). ~1160 no-reclaim runs across both schedulers: zero deadlocks. The
+There is deliberately NO reclaim and NO ready-first rationing (removed
+2026-09-22/23, user decisions). Deadlock is impossible without either, by
+the ancestor-climb argument: the service order is ancestor-monotone (an
+ancestor's remaining chain is strictly longer than any descendant's), so
+when any site was assigned, every unserved pending rotation-ancestor of
+its owner was served first; in a hypothetically stuck state the holders'
+ancestor chains therefore climb, through strictly increasing priority, to
+a holder with NO pending rotation ancestors -- whose only blockers are
+Cliffords, which need no ancillas and always execute -- so it injects,
+its measurement frees a site, and the state was not stuck. Verified:
+~1160 no-reclaim runs and 128 no-ready-first runs (down to k = 1, both
+schedulers): zero deadlocks. The
 reclaim WAS, however, a latency optimization -- discarding a buried hold
 to serve a starving front now instead of waiting for the next natural
 free. Measured cost of removal (clean 10-seed means): ~16-22% longer
@@ -58,17 +59,13 @@ from teleportation.GateModel.Design.execution import Prep     # noqa: E402
 def demand(view):
     """Every rotation whose current rung still lacks a resource state.
 
-    Returned most urgent first: rotations the DAG can start RIGHT NOW come
-    before ones still behind a dependency, and within each class the longest
-    remaining chain (``view.prio``: live coheight, or the expansion-time
-    snapshot for a mid-ladder gadget) is served first -- node id appears
-    only as a deterministic tiebreak between equal chains, never as
-    priority. The ready-first half is not cosmetic: a state prepared for a
-    buried rotation occupies its patch until that rotation becomes
-    reachable, and with a small pool such commitments could hold every
-    patch while the front starves. The critical-path half decides who,
-    among the servable, gets scarce patches: the chains that bound the
-    makespan.
+    Returned in PURE critical-path order: the longest remaining chain
+    (``view.prio``: live coheight, or the expansion-time snapshot for a
+    mid-ladder gadget) first, node id only as a deterministic tiebreak.
+    Front membership does NOT order the list (ready-first was removed
+    2026-09-23, user decision); the ``ready`` flag in each entry survives
+    solely as racing eligibility. Scarce patches therefore go to the
+    chains that bound the makespan, wherever they sit in the graph.
 
     Each entry is ``(ready, node, rung, theta, job)``. `job` is (node, rung),
     never an angle: two rotations wanting the same angle are separate jobs and
@@ -87,37 +84,39 @@ def demand(view):
         ready = (ph == "need_state") or (j in front)
         theta = g["theta"] * (2 ** (g["rung"] - 1))
         out.append((ready, j, g["rung"], theta, (j, g["rung"])))
-    out.sort(key=lambda e: (not e[0], -view.prio(e[1]), e[1]))
+    out.sort(key=lambda e: (-view.prio(e[1]), e[1]))
     return out
 
 
 def plan_preparation(view, free, race=True):
-    """Turn demand into Prep/Discard actions. Preparation is the one thing
-    not quantised to logical cycles, so this may act on any round.
+    """Turn demand into Prep actions. Preparation is the one thing not
+    quantised to logical cycles, so this may act on any round.
 
-    One guard keeps the pool out of trouble: lookahead is rationed -- a
-    rotation that is not yet reachable may only take a patch once every
-    reachable one has been served, so speculation about *position* never
-    starves the front. (A reclaim guard used to sit here too; the module
-    docstring records why it was removed and what it cost.)
+    Sites are handed out in pure critical-path order, one copy per job,
+    then racing duplicates. There is deliberately no ready-first rationing
+    and no reclaim (both removed 2026-09-22/23, user decisions; the module
+    docstring records the arguments and the measured effects).
     """
     acts = []
     dem = demand(view)
-    unmet_ready = [e for e in dem if e[0] and not view.sites_for(e[4])]
 
     for ready, j, rung, theta, job in dem:                 # one copy each
         if not free:
             break
-        if not ready and unmet_ready:
-            continue                       # the front comes first
         if view.sites_for(job):
             continue
         acts.append(Prep(free.pop(0), theta, job))
 
     if race:
         for ready, j, rung, theta, job in dem:             # racing duplicates
-            if not free or not ready:
+            if not free:
                 break
+            if not ready:
+                # racing ELIGIBILITY, not priority: duplicates only help a
+                # state whose consumer can take it the moment it matures,
+                # so only front jobs race. Buried entries are skipped, not
+                # a stopping point -- the sort interleaves them now.
+                continue
             if view.holding_for(job):
                 # a matured copy exists; a duplicate cannot beat it, and when
                 # it matured the sibling-reset would discard the OLDER held

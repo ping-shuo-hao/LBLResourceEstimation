@@ -536,8 +536,8 @@ def a13_deadlock_free_without_a_reclaim():
     """The reclaim was REMOVED (user decision, 2026-09-22, cost known): a
     starving front cannot deadlock without one, because (a) a failed
     injection frees its own patch in the same round its correction appears
-    -- retire and interpret both precede decide -- so corrections always
-    find ready-first service; and (b) a job blocked behind rotation X
+    -- retire and interpret both precede decide -- so corrections compete
+    immediately at their chain's priority; and (b) a job blocked behind rotation X
     sorts after X in the ancestor-monotone service order (an ancestor's
     remaining chain is strictly longer than any descendant's), so it can
     only receive a patch while X already holds one, and X loses its state
