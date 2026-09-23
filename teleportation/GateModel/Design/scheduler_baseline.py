@@ -16,11 +16,14 @@ The policy itself is deliberately plain, because it is the control arm:
   early as a site is free. Nothing is prepared for a correction, because
   whether a correction happens at all is not known until a measurement
   resolves. (This is the no-speculation rule; it applies to both arms.)
-* spare sites race on the states that ARE required, oldest demand first, so
-  a free patch is never idle while a rotation waits for its state.
+* spare sites race on the states that ARE required, so a free patch is
+  never idle while a rotation waits for its state.
 
-Demand order is by the DAG's ASAP level, so states arrive roughly in the
-order the circuit will consume them.
+Admission and demand follow the shared CRITICAL-PATH order (`view.ready()`
+and `preparation.demand()`): the longest remaining chain is served first,
+so scarce patches and cycle-boundary slots go to the rotations that bound
+the makespan. Node id is only a deterministic tiebreak. The policy adds no
+ordering of its own -- that is deliberate, it is the control arm.
 """
 
 from __future__ import annotations
@@ -45,17 +48,6 @@ class BaselineScheduler:
 
     def __init__(self, race=True):
         self.race = race
-        self._levels = None
-
-    # -- helpers ------------------------------------------------------------
-    def _level(self, view, j):
-        """ASAP depth, cached per run; falls back to node id for nodes the
-        engine inserted after the fact (corrections)."""
-        if self._levels is None:
-            self._levels = {}
-        if j not in self._levels:
-            self._levels[j] = view.dag.in_degree(j)
-        return self._levels[j]
 
     # -- the one entry point -------------------------------------------------
     def decide(self, view):

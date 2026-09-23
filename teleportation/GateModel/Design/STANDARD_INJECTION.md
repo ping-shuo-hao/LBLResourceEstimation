@@ -282,7 +282,10 @@ Called every round with the free-site list. Produces `Prep`/`Discard` actions.
 **Demand** (`demand(view)`): every gadget in phase `pending` (still a DAG node) or
 `need_state` (parallel ladders only), as `(ready, node, rung, theta, job)`, sorted
 **ready-first** — rotations the DAG can start *right now* (in `dag.front`) before
-ones still behind a dependency, then by node id.
+ones still behind a dependency, then by **critical path** — the longest remaining
+chain (`view.prio`: the live graph's coheight, or the expansion-time snapshot for a
+mid-ladder gadget) first. Node id is only a deterministic tiebreak between equal
+chains; it carries no priority.
 
 The ready-first order is not cosmetic. A state prepared for a rotation buried in the
 graph occupies its patch until that rotation becomes reachable; under the *original
@@ -298,15 +301,20 @@ Two guards remain:
 user decision). Liveness never needed it: a *failed* injection frees its own patch
 in the same round its correction appears (retire and interpret precede decide), so
 corrections always find ready-first service; and a job blocked behind rotation X
-always has a higher node id than X, so under (ready, id) order it can only receive
-a patch while X already holds one. ~1,160 no-reclaim runs across both schedulers:
+sorts after X in the ancestor-monotone service order — an ancestor's remaining
+chain is strictly longer than any descendant's — so it can only receive a patch
+while X already holds one (the property held for the earlier id order and holds
+identically for the critical-path order). ~1,160 no-reclaim runs across both schedulers:
 zero deadlocks (`a13` pins the hardest cases, including hybrid frame-stall
 configs, which have no clean proof). The reclaim **was a latency optimization**:
 discarding a buried hold serves a starving front immediately instead of waiting
 for the next natural free. Measured cost of removal (clean 10-seed means):
 **+16–22%** makespan on rotation-dense tight pools (vqe_su2_4 at k = 3/4, where
 it fired ~9–15 times per run), +3–8% on qft_5/qft_8 at small k, ~0 elsewhere —
-accepted for model purity. A cautionary note for posterity: an earlier
+accepted for model purity. That loss was then **more than recovered** by the
+critical-path service order (2026-09-23): every measured tight config beats even
+the old with-reclaim means (e.g. vqe_su2_4 k=4: 144.4 → 176.4 → **142.7**;
+qft_8 k=4 baseline: 192.1 → 200.0 → **174.9**). A cautionary note for posterity: an earlier
 "removal costs nothing" measurement was an artifact of monkeypatching inside
 multiprocessing workers, which contaminated the with-reclaim arm; the giveaway
 was the with-arm reporting zero reclaim firings. Compare code states across
@@ -334,7 +342,7 @@ The complete policy, in order, each round:
 
 ```
 if boundary:
-    for j in view.ready():                       # ascending node id
+    for j in view.ready():                       # critical-path order
         skip ENGINE_OWNED ops (idle)
         skip if any qubit claimed this round, or not free_qubits
         if j is a pending rotation:
@@ -345,8 +353,11 @@ if boundary:
 acts += plan_preparation(view, free_sites, race)
 ```
 
-There is deliberately no priority scheme beyond ready-order: this is the control
-arm. Anything cleverer belongs in a new scheduler (§11).
+The policy adds no ordering of its own: admission follows `view.ready()`'s shared
+critical-path order (longest remaining chain first, recomputed as corrections move
+the critical path), and preparation follows `demand()`'s matching order. Changing
+priority means changing those two shared definitions, not a scheduler. This is the
+control arm; anything cleverer belongs in a new scheduler (§11).
 
 ### Worked timeline (real output, `rz(0.3) q[0]; h q[0];`, k = 2, r = 17, seed 0)
 

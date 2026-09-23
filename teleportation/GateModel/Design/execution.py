@@ -222,7 +222,24 @@ class ExecView:
     # -- graph --------------------------------------------------------------
     @property
     def dag(self):               return _ReadOnlyDAG(self._e.G)
-    def ready(self):             return self._e.G.ready()
+    def ready(self):
+        """Ready DAG nodes in CRITICAL-PATH order: longest remaining chain
+        (the live graph's coheight -- recomputed as corrections move the
+        critical path) first. This is THE admission order -- both shipped
+        schedulers iterate it as-is, so changing priority means changing
+        this one place. Node id appears only as a deterministic tiebreak
+        between chains of equal length, never as priority."""
+        coh = self._e.coheight()
+        return sorted(self._e.G.front, key=lambda j: (-coh[j], j))
+
+    def prio(self, j):
+        """Gadget j's urgency: the live coheight of its node while it is
+        still in the graph, else the snapshot taken when it was expanded
+        (a mid-ladder gadget keeps the urgency of the chain it heads)."""
+        if j in self._e.G:
+            return self._e.coheight()[j]
+        g = self._e.gad.get(j)
+        return (g or {}).get("prio") or 0
     def op_of(self, j):
         # a copy: GateNode is mutable, and a scheduler editing op.qubits
         # through the view would be a silent state change
@@ -384,6 +401,8 @@ class Engine:
                           frame_stall_rounds=0, data_block_rounds=0,
                           state_wait_rounds=0, racing_resets=0, par_grants=0)
 
+        self._coh, self._coh_key = {}, None
+
         # one runtime record per magic-consuming rotation
         self.gad = {}
         for j, a in self.ann.items():
@@ -404,6 +423,17 @@ class Engine:
 
     def aq(self, i):
         return self.n + i
+
+    def coheight(self):
+        """Longest remaining chain below each live node -- the priority
+        score. Cached per graph state: the key (node count, next_id) never
+        repeats within a run, because inserts bump next_id monotonically
+        and insert-free mutation batches strictly shrink the node count."""
+        key = (self.G.number_of_nodes(), self.G.graph["next_id"])
+        if self._coh_key != key:
+            self._coh = self.G.coheight()
+            self._coh_key = key
+        return self._coh
 
     def rung_theta(self, g, rung=None):
         return g["theta"] * (2 ** ((g["rung"] if rung is None else rung) - 1))
@@ -1054,6 +1084,10 @@ def _do_inject(eng, act):
     g = eng.gad[act.node]
     site = eng.sites[act.site]
     assert site.role == HOLDING, f"injecting from a {site.role} site"
+    if act.node in eng.G:
+        # snapshot the chain urgency before expansion consumes the node, so
+        # a mid-ladder gadget (whose node is gone) keeps its priority
+        g["prio"] = eng.coheight()[act.node]
     assert site.job == (act.node, g["rung"]), \
         f"site {act.site} holds {site.job}, not this gadget's " \
         f"({act.node}, {g['rung']})"

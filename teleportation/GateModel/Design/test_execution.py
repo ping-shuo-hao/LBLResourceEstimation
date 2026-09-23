@@ -538,7 +538,8 @@ def a13_deadlock_free_without_a_reclaim():
     injection frees its own patch in the same round its correction appears
     -- retire and interpret both precede decide -- so corrections always
     find ready-first service; and (b) a job blocked behind rotation X
-    always has a higher node id than X, so under (ready, id) order it can
+    sorts after X in the ancestor-monotone service order (an ancestor's
+    remaining chain is strictly longer than any descendant's), so it can
     only receive a patch while X already holds one, and X loses its state
     only by consuming it. ~1160 no-reclaim runs: zero deadlocks. What the
     reclaim bought was LATENCY on tight pools (up to ~22% on vqe_su2_4),

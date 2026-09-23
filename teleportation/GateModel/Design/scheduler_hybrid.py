@@ -80,9 +80,12 @@ class HybridScheduler:
             claimed = set()
 
             # ---- ladders already running get their next rung first ----------
-            for j, g in view.gadgets.items():
-                if g["phase"] != "need_state":
-                    continue
+            # served in critical-path order too: a mid-ladder gadget keeps
+            # the urgency snapshot of the chain it heads (view.prio)
+            for j in sorted((j for j, g in view.gadgets.items()
+                             if g["phase"] == "need_state"),
+                            key=lambda j: (-view.prio(j), j)):
+                g = view.gadgets[j]
                 held = view.holding_for((j, g["rung"]))
                 if not held:
                     continue
