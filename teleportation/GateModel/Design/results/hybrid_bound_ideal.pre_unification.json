@@ -1,0 +1,134 @@
+[
+  {
+    "name": "qpeexact_4",
+    "n": 4,
+    "critical_path": 14,
+    "k_ideal": 9,
+    "reached_1pct": true,
+    "ideal_makespan": 16.61,
+    "data_wire": 14,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 18.64285714285714
+  },
+  {
+    "name": "modular_adder_4",
+    "n": 4,
+    "critical_path": 26,
+    "k_ideal": 6,
+    "reached_1pct": true,
+    "ideal_makespan": 28.51,
+    "data_wire": 26,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 9.65384615384616
+  },
+  {
+    "name": "vqe_su2_4",
+    "n": 4,
+    "critical_path": 43,
+    "k_ideal": 29,
+    "reached_1pct": true,
+    "ideal_makespan": 61.34,
+    "data_wire": 43,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 42.65116279069768
+  },
+  {
+    "name": "qft_5",
+    "n": 5,
+    "critical_path": 29,
+    "k_ideal": 20,
+    "reached_1pct": true,
+    "ideal_makespan": 30.44,
+    "data_wire": 29.06,
+    "data_wire_gap": 0.20689655172413352,
+    "makespan_gap": 4.965517241379314
+  },
+  {
+    "name": "draper_qft_adder_6",
+    "n": 6,
+    "critical_path": 40,
+    "k_ideal": 12,
+    "reached_1pct": true,
+    "ideal_makespan": 42.68,
+    "data_wire": 40.1,
+    "data_wire_gap": 0.25000000000000355,
+    "makespan_gap": 6.7
+  },
+  {
+    "name": "qpeexact_6",
+    "n": 6,
+    "critical_path": 41,
+    "k_ideal": 16,
+    "reached_1pct": true,
+    "ideal_makespan": 44.05,
+    "data_wire": 41.41,
+    "data_wire_gap": 0.9999999999999917,
+    "makespan_gap": 7.439024390243896
+  },
+  {
+    "name": "qaoa_6",
+    "n": 6,
+    "critical_path": 40,
+    "k_ideal": 20,
+    "reached_1pct": true,
+    "ideal_makespan": 51.81,
+    "data_wire": 41.02,
+    "data_wire_gap": 2.550000000000008,
+    "makespan_gap": 29.525000000000006
+  },
+  {
+    "name": "vqe_two_local_8",
+    "n": 8,
+    "critical_path": 62,
+    "k_ideal": 16,
+    "reached_1pct": true,
+    "ideal_makespan": 68.87,
+    "data_wire": 62.65,
+    "data_wire_gap": 1.0483870967741913,
+    "makespan_gap": 11.08064516129033
+  },
+  {
+    "name": "qft_8",
+    "n": 8,
+    "critical_path": 50,
+    "k_ideal": 34,
+    "reached_1pct": true,
+    "ideal_makespan": 51.66,
+    "data_wire": 50.13,
+    "data_wire_gap": 0.2600000000000051,
+    "makespan_gap": 3.319999999999993
+  },
+  {
+    "name": "vqe_su2_8",
+    "n": 8,
+    "critical_path": 47,
+    "k_ideal": 56,
+    "reached_1pct": true,
+    "ideal_makespan": 72.69,
+    "data_wire": 47,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 54.659574468085104
+  },
+  {
+    "name": "full_adder_10",
+    "n": 10,
+    "critical_path": 99,
+    "k_ideal": 11,
+    "reached_1pct": true,
+    "ideal_makespan": 99,
+    "data_wire": 99,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.0
+  },
+  {
+    "name": "qft_10",
+    "n": 10,
+    "critical_path": 64,
+    "k_ideal": 43,
+    "reached_1pct": true,
+    "ideal_makespan": 66.58,
+    "data_wire": 64.98,
+    "data_wire_gap": 1.5312500000000062,
+    "makespan_gap": 4.031249999999997
+  }
+]

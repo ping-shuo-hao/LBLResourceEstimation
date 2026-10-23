@@ -11,7 +11,8 @@ conjugation: T corrections are literal S/Sdg insertions on the data qubit).
 Gate classification (theta taken mod 2*pi):
   * multiples of pi/2  -> "clifford": plain diagonal gate, no gadget, no label.
   * +-pi/4 (t/tdg too) -> "tlike": standard data-side teleportation. Benign
-    resource outcome = BENIGN[t/tdg] XOR parity(crit); a bad outcome inserts
+    resource outcome = 0 XOR parity(crit) -- s=0 is benign for BOTH signs,
+    the sign only picks the bad branch's repair; a bad outcome inserts
     S (target +pi/4) or Sdg (target -pi/4) on the data. crit lists the
     general-rz labels M_j whose frame Pauli anticommutes with Z here: the
     interpretation (and any correction) must WAIT for those readouts.
@@ -25,11 +26,6 @@ raw XOR parity(g).
 The only frame variables are the general-rz labels: tlike gadgets correct
 on the data immediately (once their crit is resolved) and leave no residue;
 Clifford gates are physical and conjugate the frame masks.
-
-Also exported: ``urgency`` — for every general-rz label, a score counting
-how many later interpretation points (tlike corrections, other gadgets'
-criteria, measurement readouts) transitively wait on it, weighted by how
-soon the earliest dependent appears. Used by the factory-limited scheduler.
 """
 
 from __future__ import annotations
@@ -45,7 +41,6 @@ from teleportation.dag import GateDAG, GateNode                   # noqa: E402
 from teleportation.GateModel.Design.angles import (               # noqa: E402
     CLIFFORD_ATOL, classify_rotation, tlike_parts)
 
-BENIGN = {"t": 0, "tdg": 1}
 TWO_PI = 2 * math.pi
 
 
@@ -55,15 +50,15 @@ def classify(node, threshold=CLIFFORD_ATOL):
     return classify_rotation(node.name, node.theta, threshold)
 
 
-def tlike_clifford_k(node, threshold=CLIFFORD_ATOL):
+def tlike_clifford_k(node):
     """Leftover Clifford factor of a t-like target (see angles.tlike_parts):
     theta = cliff_k*(pi/2) + sign*(pi/4). Rz(3pi/4) -> 1, i.e. S.Rz(pi/4)."""
-    return tlike_parts(node.name, node.theta, threshold)[1]
+    return tlike_parts(node.name, node.theta)[1]
 
 
-def tlike_sign(node, threshold=CLIFFORD_ATOL):
+def tlike_sign(node):
     """+1 for a T-type target (+pi/4), -1 for Tdg-type (-pi/4)."""
-    return tlike_parts(node.name, node.theta, threshold)[0]
+    return tlike_parts(node.name, node.theta)[0]
 
 
 @dataclass
@@ -96,7 +91,6 @@ class CompileResult:
     frame_final: dict = field(default_factory=dict)   # label -> (z, x) masks
     label_pos: dict = field(default_factory=dict)     # label -> creating node id
     dependents: dict = field(default_factory=dict)    # label -> [node ids waiting on it]
-    urgency: dict = field(default_factory=dict)       # label -> score (higher = sooner needed)
 
     def by_label(self, m):
         for a in self.annotations.values():
@@ -145,39 +139,41 @@ def compile_frames(dag_or_src, atol=CLIFFORD_ATOL):
             for m in g:
                 out.dependents.setdefault(m, []).append(j)
             continue
-        if kind == "tlike":
-            q = nd.qubits[0]
-            crit = frozenset(m for m, (z, x) in masks.items() if x[q])
-            sign, cliff_k = tlike_parts(nd.name, nd.theta, atol)
-            out.annotations[j] = Annotation(
-                j, "tlike", q, crit=crit, sign=sign, cliff_k=cliff_k,
-                # s = 0 is benign for BOTH signs. Injecting |m_th> and
-                # measuring the resource in Z applies Rz(+th) on s=0 and
-                # Rz(-th) on s=1, so s=0 needs no repair whatever th is;
-                # the SIGN picks WHICH repair the bad branch owes (S for
-                # +pi/4, SDG for -pi/4), not which branch is bad. Making
-                # this sign-dependent inverts every tdg outcome -- the
-                # repair rate is unchanged (the bit is unbiased), so it
-                # hides in aggregate timings and only shows up as a
-                # disagreement with the baseline on an identical bit
-                # stream. Verified by exact state-vector simulation.
-                benign=0)
-            for m in crit:
-                out.dependents.setdefault(m, []).append(j)
-            continue                           # no frame residue (correction applied)
-        if kind == "general":
+        if kind in ("tlike", "general"):
+            # Both kinds carry a frame label and leave a Z residue
+            # (2026-10-01): when either is injected in PARALLEL mode the
+            # fold-back MX teleports the state back with a Pauli byproduct
+            # Z^M_i, so later gates that anticommute with it must wait on
+            # its readout. One injected STANDARD still corrects in place and
+            # leaves no residue -- but the residue is pruned at RUNTIME by
+            # effective_crit (its label never enters parallel_labels), so
+            # the label is harmless there and the mode decision stays the
+            # scheduler's alone.
             q = nd.qubits[0]
             crit = frozenset(m for m, (z, x) in masks.items() if x[q])
             m_new = out.n_labels
             out.n_labels += 1
-            out.annotations[j] = Annotation(
-                j, "general", q, theta=math.remainder(nd.theta, TWO_PI),
-                label=m_new, crit=crit)
+            if kind == "tlike":
+                sign, cliff_k = tlike_parts(nd.name, nd.theta)
+                out.annotations[j] = Annotation(
+                    j, "tlike", q, label=m_new, crit=crit, sign=sign,
+                    cliff_k=cliff_k,
+                    # s = 0 is benign for BOTH signs. Injecting |m_th> and
+                    # measuring the resource in Z applies Rz(+th) on s=0 and
+                    # Rz(-th) on s=1, so s=0 needs no repair whatever th is;
+                    # the SIGN picks WHICH repair the bad branch owes (S for
+                    # +pi/4, SDG for -pi/4), not which branch is bad. Verified
+                    # by exact state-vector simulation.
+                    benign=0)
+            else:
+                out.annotations[j] = Annotation(
+                    j, "general", q, theta=math.remainder(nd.theta, TWO_PI),
+                    label=m_new, crit=crit)
             out.label_pos[m_new] = j
             for m in crit:
                 out.dependents.setdefault(m, []).append(j)
             z = [0] * n; x = [0] * n; z[q] = 1
-            masks[m_new] = (z, x)
+            masks[m_new] = (z, x)              # fold-back residue (parallel mode)
             continue
         # physical gate (Clifford, incl. clifford-classified rz): conjugate masks
         if kind == "clifford" or nd.name in ("h", "s", "sdg", "x", "y", "z",
@@ -186,18 +182,6 @@ def compile_frames(dag_or_src, atol=CLIFFORD_ATOL):
             continue
         raise ValueError(f"unhandled node {nd}")
     out.frame_final = {m: (list(z), list(x)) for m, (z, x) in masks.items()}
-    # urgency: how soon and how widely each label is awaited. Score =
-    # sum over dependents d of (N - pos(d)) with transitive label->label
-    # chains folded in (a label needed by an urgent label is urgent).
-    N = len(dag.nodes)
-    score = {m: sum(N - d for d in out.dependents.get(m, []))
-             for m in range(out.n_labels)}
-    for m in sorted(range(out.n_labels), reverse=True):
-        for d in out.dependents.get(m, []):
-            a = out.annotations.get(d)
-            if a is not None and a.kind == "general" and a.label is not None:
-                score[m] += score.get(a.label, 0)
-    out.urgency = score
     return out
 
 

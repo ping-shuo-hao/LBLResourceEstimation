@@ -67,13 +67,15 @@ def needs_magic(name, theta, atol: float = CLIFFORD_ATOL) -> bool:
     return classify_rotation(name, theta, atol) in ("tlike", "general")
 
 
-def tlike_parts(name, theta, atol: float = CLIFFORD_ATOL):
+def tlike_parts(name, theta):
     """Decompose a t-like target: (sign, cliff_k) with
 
         theta = cliff_k * (pi/2) + sign * (pi/4),   cliff_k in {0,1,2,3}
 
     so Rz(3pi/4) -> (+1, 1), i.e. S . Rz(pi/4). Dropping cliff_k silently
     executes a different rotation. t/tdg are (+-1, 0) by definition.
+    Assumes the angle is already t-like per classify_rotation -- no
+    tolerance is needed here, rounding to the nearest decomposition is all.
     """
     if name == "t":
         return +1, 0

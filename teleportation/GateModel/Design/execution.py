@@ -26,11 +26,19 @@ or through the visible one-round ``Discard`` (role `in_use` for that round,
 free from the next). The Discard's only trigger is losing a race, when a
 sibling copy of the same job matures first; there is no scheduler-issued
 discard (the reclaim was removed 2026-09-22, user decision -- see
-preparation.py for the liveness argument and the measured latency cost
-that was accepted). Sites are keyed by
+the scheduler modules for the liveness argument and the measured latency
+cost that was accepted). Sites are keyed by
 ``(node, rung)`` rather than by angle -- two rotations needing the same
 angle are two different jobs, and finishing one must not reclaim the
 other's state.
+
+A fifth role, ``reserved`` (2026-09-23 redesign), is a host parked for one
+specific general rotation by the scheduler's ``Reserve`` action. It is
+STICKY: nothing releases it except its own rotation's parallel injection
+(user decision -- no revocation; standard injection for a reserved rotation
+is rejected because it would leak the host forever). A reserved patch is
+occupied like any other (visible ``Reserved`` record, kind ``reserved``),
+so the occupancy invariant covers it, and it is never offered to the pool.
 
 **A gadget is expanded into the DAG, not simulated beside it.** When the
 scheduler picks a mode for a rotation, the engine replaces that node with the
@@ -70,11 +78,19 @@ from teleportation.GateModel.Design.rz_factory import RzFactoryModel     # noqa:
 
 
 def clifford_residual(theta: float):
-    """Decompose a Clifford-classified residual into an explicit Clifford op:
-    'S' / 'SDG' (one cycle), or None for identity / Z, which is a Pauli-frame
-    update and costs nothing."""
+    """A Clifford-classified owed correction as an explicit op: 'S' or 'SDG'
+    (one cycle). I and Z cannot occur here: the owed angle is double the
+    failed rung's, and 2*phi on an even multiple of pi/2 forces phi onto a
+    multiple of pi/2 -- a Clifford, which would have been intercepted one
+    rung earlier instead of running (the tolerance band is covered too:
+    half the atol window around pi/2 sits inside the previous check's
+    window). The assert keeps that argument honest if the ladder
+    arithmetic ever changes."""
     m = round(theta / (math.pi / 2)) % 4
-    return {0: None, 1: "S", 2: None, 3: "SDG"}[m]
+    assert m in (1, 3), \
+        f"owed correction {theta!r} reduces to I/Z -- unreachable from a " \
+        f"doubling ladder (the previous rung's angle was already Clifford)"
+    return {1: "S", 3: "SDG"}[m]
 
 
 @dataclass
@@ -115,10 +131,22 @@ Prep = namedtuple("Prep", "site theta job")
 #: execute a ready DAG node whose qubits are all free. Cycle boundaries only.
 Run = namedtuple("Run", "node")
 
-#: expand rotation ``node`` into the operations of ``mode``, consuming the
-#: held state on ``site`` (and binding ``host`` for the parallel mode).
-#: Cycle boundaries only.
+#: start rotation ``node`` in ``mode``, at a cycle boundary only.
+#: ``standard``: expand in place, consuming the matured state on ``site``.
+#: ``parallel`` (2026-10-02 unification): RELOCATE the rotation onto its
+#: reserved ``host`` wire -- a pure DAG rewrite (CX(data,host); rz on host;
+#: MX(host)) that consumes NO state (``site`` must be None) and frees the
+#: data wire after the one-cycle CX; the rotation then re-enters the
+#: pipeline as an ordinary standard job on the host wire.
 Inject = namedtuple("Inject", "node mode site host")
+
+#: park free ancilla ``site`` as the future parallel-correction host of
+#: general rotation ``node``. The scheduler decides both which site and for
+#: which rotation; the engine only validates and books it. STICKY: consumed
+#: only by that rotation's own relocation -- there is no release action
+#: (user decision, 2026-09-23; the revocable alternative is recorded in
+#: DESIGN.md Part I SS16, future work). May be issued on any round.
+Reserve = namedtuple("Reserve", "site node")
 
 # ---------------------------------------------------------------------------
 # status list
@@ -135,7 +163,7 @@ class Busy:
     """
     op: str
     remaining: Optional[int]
-    kind: str = "gate"          # gate | prep | hold | meas | idle | wait | discard
+    kind: str = "gate"    # gate | prep | hold | meas | idle | wait | discard | reserved
     node: Optional[int] = None  # DAG node, when the op came from the graph
     meas: Optional[int] = None  # measurement id, for meas ops
     owner: Optional[int] = None  # gadget this op belongs to, for measurements
@@ -147,6 +175,7 @@ class Busy:
 
 
 FREE, PREPARING, HOLDING, IN_USE = "free", "preparing", "holding", "in_use"
+RESERVED = "reserved"          # a host parked for one rotation (sticky)
 
 
 @dataclass
@@ -240,6 +269,18 @@ class ExecView:
             return self._e.coheight()[j]
         g = self._e.gad.get(j)
         return (g or {}).get("prio") or 0
+
+    def depths(self):
+        """Live depth of every remaining node: 0 for the front, else one
+        more than the deepest parent -- the earliest cycle distance at which
+        the node could execute. The schedulers' lookahead window ("within n
+        cycles of the front", user spec 2026-09-23) is exactly depth <= n.
+        Returned as a fresh dict (the engine's copy stays private)."""
+        return dict(self._e.depths())
+
+    def depth(self, j):
+        """Live depth of node j, or None once it left the graph."""
+        return self._e.depths().get(j)
     def op_of(self, j):
         # a copy: GateNode is mutable, and a scheduler editing op.qubits
         # through the view would be a silent state change
@@ -285,11 +326,11 @@ class ExecView:
         """User-spec detail list: for each ancilla, ``None`` when free,
         otherwise what it is doing -- ``"producing"`` (preparing a state),
         ``"holding"`` (state matured, waiting to be consumed),
+        ``"reserved"`` (parked as a rotation's future host, 2026-09-23),
         ``"injecting"`` (committed to / consumed by an injection), or
         ``"discarding"`` (the one-round Discard; a small extension of the
-        user's three-value enum so that round is not mislabelled). The
-        discard precondition is exactly: status in ("producing",
-        "holding")."""
+        user's enum so that round is not mislabelled). The discard
+        precondition is exactly: status in ("producing", "holding")."""
         out = []
         for i, s in enumerate(self._e.sites):
             if s.role == FREE:
@@ -298,6 +339,8 @@ class ExecView:
                 out.append("producing")
             elif s.role == HOLDING:
                 out.append("holding")
+            elif s.role == RESERVED:
+                out.append("reserved")
             else:
                 b = self._e.status[self._e.n + i]
                 out.append("discarding" if b is not None
@@ -310,6 +353,10 @@ class ExecView:
     def holding_for(self, job):
         return [i for i, s in enumerate(self._e.sites)
                 if s.job == job and s.role == HOLDING]
+    def reserved(self):
+        """Which rotations hold a sticky host reservation: {node: site}."""
+        return {j: g["res_site"] for j, g in self._e.gad.items()
+                if g.get("res_site") is not None}
 
     # -- rotations ----------------------------------------------------------
     @property
@@ -330,6 +377,19 @@ class ExecView:
         return self._e.effective_crit(j)
     def frame_known(self, j):
         return self._e.frame.known(self.crit(j))
+    @property
+    def labels(self):
+        """Resolved frame labels: {label: bit}. A parallel gadget's label
+        appears here the round its fold-back MX outcome lands -- the fact the
+        hybrid scheduler's correction DAG uses to delete a node (its frame is
+        then fully known and successors may proceed)."""
+        return dict(self._e.frame.value)
+
+    # -- gadget angles ------------------------------------------------------
+    def rung_theta(self, j):
+        """The angle gadget j's CURRENT rung needs (doubles on each failed
+        correction)."""
+        return self._e.rung_theta(self._e.gad[j])
 
     # -- factory ------------------------------------------------------------
     def expected_prep_rounds(self, theta):
@@ -376,7 +436,17 @@ class Engine:
         # run's clifford_atol; a Clifford-classified rz runs as a plain
         # one-cycle gate. (The parser once deleted near-identity rotations
         # with its own hard-coded 1e-9, unreachable by any run parameter.)
-        tmpl = GateDAG(circuit)
+        #
+        # wire=True: the gate-model dependency rule (2026-09-25, user
+        # decision, all three simulators). Every pair of operations that
+        # share a qubit is ordered by INPUT (program) order, rather than by
+        # exact commutation -- so the execution order is fixed to the
+        # circuit as written and commuting same-wire gates are never
+        # reordered. The frame analysis (compile_frames) is edge-agnostic
+        # -- it walks nodes in program order -- so criterion sets, labels
+        # and the correction DAG are unchanged; only the execution ordering
+        # is pinned.
+        tmpl = GateDAG(circuit, wire=True)
         self.G = tmpl.instance()
         self.n = 1 + max((q for nd in tmpl.nodes for q in nd.qubits),
                          default=-1)
@@ -389,6 +459,17 @@ class Engine:
         comp = compile_frames(tmpl, clifford_atol)
         self.ann = comp.annotations
 
+        # Feasibility (user audit, 2026-09-24): every injection needs a
+        # resource site, so magic-consuming work with an empty pool can
+        # only burn to the runaway limit -- reject it up front. k = 0 with
+        # a Clifford-only circuit stays legal (nothing ever needs a site).
+        if k == 0 and self.ann:
+            raise ValueError(
+                f"k=0 cannot execute this circuit: it contains "
+                f"{len(self.ann)} magic-consuming rotation(s), and every "
+                f"injection consumes a resource state prepared on an "
+                f"ancilla site")
+
         self.t = 0
         self.status = [None] * (self.n + k)
         self.sites = [Site() for _ in range(k)]
@@ -399,9 +480,11 @@ class Engine:
         self.modes = {}
         self.stats = dict(std_rungs=0, par_rungs=0, preps=0, corrections=0,
                           frame_stall_rounds=0, data_block_rounds=0,
-                          state_wait_rounds=0, racing_resets=0, par_grants=0)
+                          state_wait_rounds=0, racing_resets=0, par_grants=0,
+                          reserves=0)
 
         self._coh, self._coh_key = {}, None
+        self._dep, self._dep_key = {}, None
 
         # one runtime record per magic-consuming rotation
         self.gad = {}
@@ -414,6 +497,7 @@ class Engine:
                 "crit": set(a.crit), "label": a.label,
                 "host": None, "site": None, "idle_node": None,
                 "meas": None, "bit": None, "data": a.qubit,
+                "res_site": None,
             }
 
     # -- helpers ------------------------------------------------------------
@@ -434,6 +518,31 @@ class Engine:
             self._coh = self.G.coheight()
             self._coh_key = key
         return self._coh
+
+    def depths(self):
+        """Live depth of every remaining node: 0 on the front, else one more
+        than the deepest parent -- how many cycles away, at best, the node is
+        from executing. Same cache key as coheight (see there for why the
+        key can never repeat within a run)."""
+        key = (self.G.number_of_nodes(), self.G.graph["next_id"])
+        if self._dep_key != key:
+            G = self.G
+            indeg = {j: G.in_degree(j) for j in G}
+            frontier = [j for j, d0 in indeg.items() if d0 == 0]
+            dep = {j: 0 for j in frontier}
+            while frontier:
+                nxt = []
+                for u in frontier:
+                    du = dep[u]
+                    for v in G.successors(u):
+                        if dep.get(v, -1) < du + 1:
+                            dep[v] = du + 1
+                        indeg[v] -= 1
+                        if indeg[v] == 0:
+                            nxt.append(v)
+                frontier = nxt
+            self._dep, self._dep_key = dep, key
+        return self._dep
 
     def rung_theta(self, g, rung=None):
         return g["theta"] * (2 ** ((g["rung"] if rung is None else rung) - 1))
@@ -508,37 +617,56 @@ class Gadgets:
         return cx, mz, idle
 
     @staticmethod
-    def expand_parallel(eng, j, site, host):
-        """rz(theta) on q  ->  CX(q, h) ;  then the ladder lives on h.
+    def relocate(eng, j, host):
+        """rz(theta) on q  ->  CX(q, h) ; rz(theta) on h ; MX(h).
 
-        The data wire's successors wait only for the opening CX: after it the
-        wire carries a Pauli residue, which is tracked in the frame rather
-        than waited on. That release is the entire point of the mode, and it
-        is why only this mode creates a frame label.
-        """
+        Parallel injection as a SOURCE-TO-SOURCE REWRITE (2026-10-02
+        unification, user design): the rotation is moved onto its reserved
+        host wire and from then on runs the ORDINARY standard path there --
+        same injection, same ladder, same corrections, ONE mechanism for
+        both modes. The data wire's successors wait only for the opening
+        CX, which needs NO resource state, so the wire is released as early
+        as wire order allows (verified against exact state-vector
+        simulation 2026-10-02: ladder ops and released-wire ops act on
+        disjoint qubits, so deferring the whole ladder commutes; the old
+        design needlessly held the wire until a state matured). The
+        trailing MX(h) is a plain DAG node behind the rotation on wire h,
+        so every ladder operation the standard path later inserts (rungs,
+        corrections, Clifford tails) automatically blocks it; its outcome
+        is the gadget's frame label. No resource state is consumed here,
+        and only this rewrite realises a frame label."""
         G, g = eng.G, eng.gad[j]
-        q, h, a = g["data"], eng.aq(host), eng.aq(site)
+        q, h = g["data"], eng.aq(host)
         succ = list(G.successors(j))
         G.execute(j)
         cx0 = G.insert(_node("cx_open", (q, h)), parents=(), block=succ)
-        cxr = G.insert(_node("cx_rung", (h, a)), parents=[cx0], block=[])
-        mz = G.insert(_node("mz_inj", (a,)), parents=[cxr], block=[])
-        g.update(mode="parallel", site=site, host=host, cx_node=cx0,
-                 rung_node=cxr, mz_node=mz, idle_node=None, phase="running")
+        rot = G.insert(_node("rz", (h,), g["theta"]), parents=[cx0],
+                       block=[])
+        mx = G.insert(_node("mx_fold", (h,)), parents=[rot], block=[])
+        # the relocated rotation: the same gadget, continued on wire h as an
+        # ordinary PENDING standard gadget. The only extra facts it carries
+        # are the host site (reset at its MX) and the fold-back node that
+        # owns the frame label.
+        eng.gad[rot] = dict(g, data=h, phase="pending", mode=None, rung=1,
+                            site=None, host=host, res_site=None,
+                            open_node=cx0, mx_node=mx, cx_node=None,
+                            mz_node=None, idle_node=None, bit=None)
+        # Re-key every in-flight or held copy of the rotation's state to
+        # the relocated job: the angle is unchanged, so the states remain
+        # exactly the ones the ladder's first injection will consume --
+        # without this they would be orphaned holds that strangle the pool
+        # (found on the first smoke test of the unification).
+        for s in eng.sites:
+            if s.job == (j, 1) and s.role in (PREPARING, HOLDING):
+                s.job = (rot, 1)
+        for b in eng.status:
+            if b is not None and b.kind in ("prep", "hold") and b.owner == j:
+                b.owner = rot
+        g.update(mode="parallel", phase="done", host=host, res_site=None)
         eng.modes[j] = "parallel"
         if g["label"] is not None:
             eng.parallel_labels.add(g["label"])
-        return cx0, cxr, mz
-
-    @staticmethod
-    def next_rung(eng, j, site):
-        """Another ladder rung for a parallel gadget, on its existing host."""
-        G, g = eng.G, eng.gad[j]
-        h, a = eng.aq(g["host"]), eng.aq(site)
-        cxr = G.insert(_node("cx_rung", (h, a)), parents=(), block=[])
-        mz = G.insert(_node("mz_inj", (a,)), parents=[cxr], block=[])
-        g.update(site=site, rung_node=cxr, mz_node=mz)
-        return cxr, mz
+        return cx0, rot, mx
 
     @staticmethod
     def correction(eng, j, theta):
@@ -573,12 +701,6 @@ class Gadgets:
             G.front.update(c for c in succ if G.in_degree(c) == 0)
         g["idle_node"] = None
 
-    @staticmethod
-    def close_host(eng, j):
-        """Fold the host back: MX(host) is the gadget's frame label M_i."""
-        G, g = eng.G, eng.gad[j]
-        return G.insert(_node("mx_fold", (eng.aq(g["host"]),)),
-                        parents=(), block=[])
 
 
 # ---------------------------------------------------------------------------
@@ -600,6 +722,14 @@ def run(circuit, scheduler, k, r, d_factory=17, p=1e-3, seed=0,
 
     Steps 1 and 2 are the engine's alone -- a scheduler never learns an
     outcome, it only sees the state that outcome produced.
+
+    This order is also what makes ALL classical computation free (user spec,
+    2026-09-24): outcomes resolve and interpretations insert their nodes
+    BEFORE the same round's decide, and an injection's CX starts at its
+    admission boundary (_start_cx) -- so between information arriving and
+    the earliest legal quantum action, zero syndrome rounds are ever
+    charged. Only quantum operations, stochastic preparation, the visible
+    Discard round and boundary quantization consume time (test c16).
     """
     if not (isinstance(max_rounds, int) and max_rounds >= 1):
         raise ValueError(f"max_rounds must be a positive integer, "
@@ -766,23 +896,15 @@ def _prep_done(eng, q, b):
 
 
 def _gate_done(eng, node):
-    """Hooks for the gadget operations; plain circuit gates need nothing."""
+    """Hooks for the gadget operations; plain circuit gates need nothing.
+
+    Only the standard injection's CX needs one: the data wire (which for a
+    relocated gadget IS its host wire) is held by its Idle until the
+    outcome is in. The opening CX of a relocation needs no hook -- the
+    bound host is never FREE, so the occupancy sweep in `_retire` keeps a
+    visible wait entry on it between its DAG operations."""
     for j, g in eng.gad.items():
-        if g.get("cx_node") == node and g["mode"] == "parallel":
-            # the opening CX has run: the DATA WIRE IS FREE from here, and
-            # the host now carries the rotation. Mark the host waiting.
-            h = eng.aq(g["host"])
-            if eng.status[h] is None:
-                eng.occupy(h, "waiting resource state", None, kind="wait", owner=j)
-            return
-        if g.get("rung_node") == node and g["mode"] == "parallel":
-            # coupling done; the host waits out the resource measurement
-            h = eng.aq(g["host"])
-            if eng.status[h] is None:
-                eng.occupy(h, "waiting MZ(resource)", None, kind="wait", owner=j)
-            return
         if g.get("cx_node") == node and g["mode"] == "standard":
-            # the data wire is held by its Idle until the outcome is in
             q = g["data"]
             if eng.status[q] is None:
                 eng.occupy(q, "Idle (awaiting MZ)", None, kind="idle")
@@ -847,18 +969,51 @@ def _free_wire(eng, g):
     Dropping the Idle *node* is not enough: the wire also holds a status
     entry, and leaving that behind blocks the qubit forever (it deadlocked
     the first run of this engine). Node and entry are released together,
-    here and nowhere else.
+    here and nowhere else. A relocated gadget's wire IS its host, so one
+    expression covers both.
     """
-    q = g["data"] if g["mode"] == "standard" else eng.aq(g["host"])
+    q = g["data"]
     b = eng.status[q]
     if b is not None and b.kind in ("idle", "wait"):
         eng.release(q)
+    # A HOST wire is never actually free between its operations -- the
+    # site stays booked until the fold-back MX -- so re-post the wait
+    # entry at once rather than leaving a one-round gap for the occupancy
+    # sweep in `_retire` to fill (a bound host must never read as idle:
+    # invariant a10).
+    i = q - eng.n
+    if 0 <= i < eng.k and eng.sites[i].role != FREE \
+            and eng.status[q] is None:
+        eng.occupy(q, "waiting (reserved)", None, kind="wait",
+                   owner=eng.sites[i].job[0] if eng.sites[i].job else None)
+
+
+def _orient(eng, j, op):
+    """Orient a DIRECTLY APPLIED S/SDG by the incoming Pauli frame.
+
+    Rz(phi) X = X Rz(-phi): an X frame on the wire (criterion parity 1)
+    reverses every Z-rotation's direction. An INJECTED rotation absorbs this
+    automatically -- the benign criterion s XOR parity(f) realizes the
+    correctly conjugated rotation on either branch -- but a physically
+    applied Clifford has no outcome bit to absorb the flip, so it must be
+    reversed here instead; the frame then passes through unchanged and the
+    compile-time masks stay valid. Unoriented, each S on an X-framed wire
+    leaves an UNTRACKED Z residue (S X = i X Z S) that later criteria never
+    see (audit 2026-10-02: 482/7318 small hybrid runs computed the wrong
+    operator, 269 beyond any final-Pauli repair; run 00499 replays to
+    overlap cos(0.419) = 0.9135 unoriented, exactly 1 oriented). The parity
+    is always known here: _interpret reaches _good/_bad only once
+    frame.known(crit) holds -- the same gate the branch decision used."""
+    if op is None or eng.frame.parity(eng.effective_crit(j)) == 0:
+        return op
+    return {"s": "sdg", "sdg": "s"}[op]
 
 
 def _good(eng, j, g):
     """The rung landed on the benign outcome: finish the gadget."""
     if g["kind"] == "tlike" and g["cliff_k"] in (1, 3):
-        _insert_clifford(eng, j, g, {1: "s", 3: "sdg"}[g["cliff_k"]])
+        _insert_clifford(eng, j, g,
+                         _orient(eng, j, {1: "s", 3: "sdg"}[g["cliff_k"]]))
         return
     _close(eng, j, g)
 
@@ -870,79 +1025,69 @@ def _bad(eng, j, g):
     if g["kind"] == "tlike":
         op = "s" if g["theta"] >= 0 else "sdg"
         extra = {1: "s", 3: "sdg"}.get(g["cliff_k"])
-        _insert_clifford(eng, j, g, op, extra)
+        _insert_clifford(eng, j, g, _orient(eng, j, op),
+                         _orient(eng, j, extra))
         return
     g["rung"] += 1
     theta = eng.rung_theta(g)
     if is_clifford_angle(theta, eng.atol):
-        res = clifford_residual(theta)
-        if res is None:                       # I or Z: a frame update, free
-            _close(eng, j, g)
-        else:
-            _insert_clifford(eng, j, g, res.lower())
+        _insert_clifford(eng, j, g,
+                         _orient(eng, j, clifford_residual(theta).lower()))
         return
-    if g["mode"] == "standard":
-        # the correction is simply another rotation on the data wire, which
-        # re-enters the pipeline as an ordinary pending gadget. It carries the
-        # parent's criterion (same wire, same axis) but no label of its own:
-        # a standard gadget corrects in place and leaves no residue.
-        node = Gadgets.correction(eng, j, theta)
-        _free_wire(eng, g)
-        eng.gad[node] = dict(g, phase="pending", rung=1, theta=theta,
-                             site=None, host=None, idle_node=None,
-                             cx_node=None, mz_node=None, label=None,
-                             kind="general", cliff_k=0, bit=None)
-        g["phase"] = "done"
+    # the correction is simply another rotation on the gadget's wire (for a
+    # relocated gadget, its host wire), re-entering the pipeline as an
+    # ordinary pending gadget marked `runtime` -- the flag the scheduler's
+    # corrections-first rule keys on. It carries the parent's criterion
+    # (same wire, same axis).
+    node = Gadgets.correction(eng, j, theta)
+    child = dict(g, phase="pending", rung=1, theta=theta, site=None,
+                 idle_node=None, cx_node=None, mz_node=None,
+                 open_node=None, runtime=True, kind="general", cliff_k=0,
+                 bit=None)
+    if g.get("host") is not None:
+        # host-wire ladder: the site booking, the fold-back MX and the
+        # frame label all ride DOWN the chain, so the owner-gated
+        # hand-over and the label resolution always follow the live
+        # gadget; the parent surrenders the MX it copied. The booking
+        # moves BEFORE the wire is freed, so the re-posted wait entry
+        # already names the child.
+        eng.sites[g["host"]].job = (node, "host")
+        g["mx_node"] = None
     else:
-        # the ladder continues on the same host; it needs a fresh state.
-        # The host keeps its wait entry -- it is still bound to this gadget.
-        g["phase"] = "need_state"
+        # in-place correction on a data wire: no residue, no label.
+        child["label"] = None
+    eng.gad[node] = child
+    _free_wire(eng, g)
+    g["phase"] = "done"
 
 
 def _insert_clifford(eng, j, g, op, extra=None):
-    """Put an owed Clifford on the data wire (standard) or the host
-    (parallel), releasing whatever was holding that wire."""
+    """Put an owed Clifford on the gadget's wire, releasing whatever was
+    holding that wire. The tail blocks the wire's successors -- for a
+    relocated gadget those include its trailing fold-back MX, which
+    therefore waits for the tail (leaving the MX ungated behind the tail
+    is exactly how the pre-unification engine once deadlocked qft_8)."""
     G = eng.G
-    if g["mode"] == "standard":
-        idle = g["idle_node"]
-        succ = list(G.successors(idle)) if idle is not None else []
-        Gadgets.drop_idle(eng, j)
-        _free_wire(eng, g)
-        node = G.insert(_node(op, (g["data"],)), parents=(), block=succ)
-        if extra:
-            node = G.insert(_node(extra, (g["data"],)), parents=[node],
-                            block=succ)
-        g["tail_node"] = node
-        g["phase"] = "closing"
-    else:
-        h = eng.aq(g["host"])
-        node = G.insert(_node(op, (h,)), parents=(), block=[])
-        if extra:
-            node = G.insert(_node(extra, (h,)), parents=[node], block=[])
-        # The ladder is finished, but the host is NOT: it still owes its
-        # fold-back MX, and that measurement IS this gadget's frame label.
-        # Leaving it out strands the host and every successor waiting on the
-        # label -- which is exactly how this deadlocked qft_8, where small
-        # angles reach a Clifford rung often.
-        g["tail_node"] = node
-        g["mx_node"] = G.insert(_node("mx_fold", (h,)), parents=[node],
-                                block=[])
-        g["phase"] = "folding"
+    idle = g["idle_node"]
+    succ = list(G.successors(idle)) if idle is not None else []
+    Gadgets.drop_idle(eng, j)
+    _free_wire(eng, g)
+    node = G.insert(_node(op, (g["data"],)), parents=(), block=succ)
+    g["tail0_node"] = node              # the FIRST Clifford must be owned too
+    if extra:
+        node = G.insert(_node(extra, (g["data"],)), parents=[node],
+                        block=succ)
+    g["tail_node"] = node
+    g["phase"] = "closing"
 
 
 def _close(eng, j, g):
-    """Finish a gadget: a standard one just lets go of its data wire; a
-    parallel one must still fold its host back with MX."""
-    if g["mode"] == "standard":
-        Gadgets.drop_idle(eng, j)
-        _free_wire(eng, g)
-        g["phase"] = "done"
-    else:
-        # the host is not free yet -- it still owes its fold-back MX, which
-        # is what produces this gadget's frame label.
-        node = Gadgets.close_host(eng, j)
-        g["mx_node"] = node
-        g["phase"] = "folding"
+    """Finish a gadget: let go of its wire. For a relocated gadget the
+    trailing MX (inserted at relocation, behind the whole ladder by wire
+    order) then becomes front and produces the frame label."""
+    Gadgets.drop_idle(eng, j)
+    _free_wire(eng, g)
+    g["phase"] = "done"
 
 
 # ---------------------------------------------------------------------------
@@ -956,8 +1101,57 @@ def _apply(eng, act):
         _do_run(eng, act)
     elif isinstance(act, Inject):
         _do_inject(eng, act)
+    elif isinstance(act, Reserve):
+        _do_reserve(eng, act)
     else:
         raise TypeError(f"unknown action {act!r}")
+
+
+def _do_reserve(eng, act):
+    """Park a free site as one rotation's future parallel-correction host.
+
+    VALIDATE-THEN-MUTATE like every action handler. Every assertion names
+    the offending action, the rule it broke and the state fact that broke
+    it (user spec, 2026-09-23: assertions stay, each with its reason)."""
+    assert isinstance(act.site, int) and 0 <= act.site < eng.k, \
+        f"{act!r}: site out of range for k={eng.k}"
+    g = eng.gad.get(act.node)
+    assert g is not None, \
+        f"{act!r}: node is not a magic-consuming rotation -- only those " \
+        f"ever need a host"
+    assert g["kind"] in ("general", "tlike"), \
+        f"{act!r}: gadget is {g['kind']!r} -- only a source rotation may " \
+        f"reserve a host"
+    assert g["label"] is not None, \
+        f"{act!r}: gadget has no compile-time frame label (it is a " \
+        f"runtime-inserted standard correction) -- run parallel its " \
+        f"residue could never be tracked, since the offline frame " \
+        f"analysis only covers source rotations; it must inject standard. " \
+        f"(As of 2026-10-01 BOTH general and t-like source rotations carry " \
+        f"a label and may go parallel; only in-place standard corrections " \
+        f"lack one.)"
+    assert g["phase"] == "pending" and act.node in eng.G, \
+        f"{act!r}: gadget is {g['phase']!r} -- only a live, un-injected " \
+        f"rotation may have a host reserved"
+    assert g["data"] < eng.n, \
+        f"{act!r}: gadget already lives on ancilla wire {g['data']} -- a " \
+        f"relocated rotation runs its ladder standard on its host and " \
+        f"never reserves again"
+    assert g["res_site"] is None, \
+        f"{act!r}: rotation already holds the sticky reservation of " \
+        f"site {g['res_site']}"
+    site = eng.sites[act.site]
+    assert site.role == FREE, \
+        f"{act!r}: site is {site.role!r} -- only a free site can be parked"
+    # -- mutate -------------------------------------------------------------
+    site.role, site.theta, site.job = RESERVED, None, (act.node, "host")
+    g["res_site"] = act.site
+    # Visible from the very round it is booked: the record says the patch is
+    # reserved (a distinct category, similar to in_use in that no other job
+    # may be assigned to it -- user spec), and the occupancy invariant holds.
+    eng.occupy(eng.aq(act.site), f"Reserved (host for rz@{act.node})", None,
+               kind="reserved", owner=act.node)
+    eng.stats["reserves"] += 1
 
 
 def _do_prep(eng, act):
@@ -968,8 +1162,40 @@ def _do_prep(eng, act):
     assert (isinstance(act.job, tuple) and len(act.job) == 2
             and act.job[0] in eng.gad), f"Prep: bogus job {act.job!r}"
     assert math.isfinite(act.theta), f"Prep: bad angle {act.theta!r}"
+    g = eng.gad[act.job[0]]
+    # -- the state must still be WANTED (user audit fixes, 2026-09-24) ----
+    # (a) the gadget must be in a phase that consumes a fresh state; a prep
+    #     for a finished or already-committed gadget could only mature into
+    #     an orphan hold that survives to termination
+    assert g["phase"] == "pending", \
+        f"{act!r}: gadget is {g['phase']!r} -- its current rung is " \
+        f"already committed or the gadget is finished, so this state " \
+        f"could never be consumed (since the 2026-10-02 unification " \
+        f"every state-consuming gadget is a pending standard job)"
+    # (b) only the CURRENT rung: rung k+1 exists only if rung k fails, so
+    #     preparing for any other rung is speculation or staleness
+    assert act.job[1] == g["rung"], \
+        f"{act!r}: gadget needs rung {g['rung']}, not rung {act.job[1]}"
+    # (c) the ANGLE must be the one the gadget actually needs -- the site
+    #     is keyed by job, so a mismatched angle would be injected as if
+    #     correct and silently run the WRONG rotation
+    want = eng.rung_theta(g)
+    assert math.isclose(act.theta, want, rel_tol=1e-9, abs_tol=1e-12), \
+        f"{act!r}: gadget {act.job[0]} rung {g['rung']} needs " \
+        f"Rz({want:.9g}), not Rz({act.theta:.9g}) -- a mismatched state " \
+        f"would implement the wrong rotation and still report success"
+    # (d) a matured copy already holding ends the race: a duplicate cannot
+    #     beat it, and its own maturation would only discard the held copy
+    #     (the schedulers' skip-if-holding rule, now engine-enforced)
+    assert not any(s.job == act.job and s.role == HOLDING
+                   for s in eng.sites), \
+        f"{act!r}: a matured copy of this job is already holding -- " \
+        f"nothing new to race"
     site = eng.sites[act.site]
-    assert site.role == FREE, f"site {act.site} is {site.role}"
+    assert site.role == FREE, \
+        f"{act!r}: site is {site.role!r} -- only a free site may start " \
+        f"preparing (a reserved host, a racing copy or a committed state " \
+        f"cannot be overwritten)"
     trace = eng.fac.sample_prepare_trace(act.theta)
     rounds = max(1, trace.total_rounds)
     site.role, site.theta, site.job = PREPARING, act.theta, act.job
@@ -1030,8 +1256,11 @@ def _do_run(eng, act):
                    node=j, meas=meas if last else None,
                    owner=owner if last else None)
     if op.name == "mz_inj":
-        eng.stats["std_rungs" if eng.gad[owner]["mode"] == "standard"
-                  else "par_rungs"] += 1
+        # a rung on a host wire is parallel work, whatever the mechanism:
+        # under the 2026-10-02 unification every ladder runs the standard
+        # path, and the wire tells the two stats apart.
+        eng.stats["par_rungs" if eng.gad[owner]["data"] >= eng.n
+                  else "std_rungs"] += 1
 
 
 def _owner_of(eng, node):
@@ -1050,8 +1279,8 @@ def _node_owner(eng, node):
     if node in eng.gad:
         return node
     for j, g in eng.gad.items():
-        for key in ("cx_node", "rung_node", "mz_node", "mx_node",
-                    "tail_node", "idle_node"):
+        for key in ("cx_node", "open_node", "mz_node", "mx_node",
+                    "tail_node", "tail0_node", "idle_node"):
             if g.get(key) == node:
                 return j
     return None
@@ -1063,8 +1292,6 @@ def _label_for(eng, op, j):
         return f"CX({q[0]},{q[1]})"
     if op.name == "cx_open":
         return f"CX({q[0]},{q[1]}) open"
-    if op.name == "cx_rung":
-        return f"CX({q[0]},{q[1]}) rung"
     if op.name == "mz_inj":
         return f"MZ({q[0]})"
     if op.name == "mx_fold":
@@ -1077,38 +1304,92 @@ def _label_for(eng, op, j):
 
 
 def _do_inject(eng, act):
-    assert act.mode in ("standard", "parallel", "rung"), \
+    assert act.mode in ("standard", "parallel"), \
         f"unknown injection mode {act.mode!r}"       # was silently 'standard'
     assert act.node in eng.gad, f"Inject({act.node}): not a rotation"
-    assert 0 <= act.site < eng.k, f"Inject: site {act.site} out of range"
     g = eng.gad[act.node]
-    site = eng.sites[act.site]
-    assert site.role == HOLDING, f"injecting from a {site.role} site"
-    if act.node in eng.G:
-        # snapshot the chain urgency before expansion consumes the node, so
-        # a mid-ladder gadget (whose node is gone) keeps its priority
+
+    if act.mode == "parallel":
+        # ---- RELOCATION (2026-10-02 unification): a pure DAG rewrite, no
+        # resource state consumed. The rotation moves onto its reserved
+        # host wire and re-enters the pipeline there as an ordinary
+        # standard gadget; the ladder's states are consumed later by its
+        # own standard injections on that wire.
+        assert act.site is None, \
+            f"{act!r}: a relocation consumes no resource state -- site " \
+            f"must be None (the relocated rotation's own standard " \
+            f"injections consume the ladder's states)"
+        assert g["phase"] == "pending" and act.node in eng.G, \
+            f"{act!r}: gadget is {g['phase']!r} -- only a live, pending " \
+            f"rotation can be relocated"
+        assert g["label"] is not None, \
+            f"{act!r}: gadget has no frame label (a runtime-inserted " \
+            f"standard correction) -- its fold-back residue could never " \
+            f"be tracked; it must inject standard"
+        # Mode legality against the sticky reservation (user spec,
+        # 2026-09-23): the reservation IS the mode decision.
+        assert g["res_site"] is not None, \
+            f"{act!r}: no host reserved for this rotation -- parallel " \
+            f"mode requires a prior Reserve (the reservation is the mode " \
+            f"decision; a rotation without one injects standard)"
+        assert act.host == g["res_site"], \
+            f"{act!r}: host {act.host} is not this rotation's reserved " \
+            f"site {g['res_site']}"
+        host = eng.sites[act.host]
+        assert host.role == RESERVED and host.job == (act.node, "host"), \
+            f"reserved-host bookkeeping corrupt: site {act.host} is " \
+            f"{host.role!r} with job {host.job!r} (engine self-check)"
+        # ---- mutate ------------------------------------------------------
+        # snapshot the chain urgency before the rewrite consumes the node;
+        # the relocated gadget inherits it (its own node then carries a
+        # live coheight of its own).
         g["prio"] = eng.coheight()[act.node]
+        cx0, rot, _ = Gadgets.relocate(eng, act.node, act.host)
+        # the sticky reservation is consumed here -- its one and only
+        # exit. The site stays booked (in_use) for the RELOCATED gadget
+        # until its fold-back MX resolves; the booking follows any
+        # correction gadgets the ladder later spawns on this wire.
+        eng.release(eng.aq(act.host))           # drop the 'Reserved' entry
+        host.role, host.theta, host.job = IN_USE, None, (rot, "host")
+        eng.occupy(eng.aq(act.host), "waiting to host rotation", None,
+                   kind="wait", owner=rot)
+        eng.stats["par_grants"] += 1
+        _start_cx(eng, cx0)
+        return
+
+    # ---- STANDARD: consume the matured state held on `site` --------------
+    assert act.site is not None and 0 <= act.site < eng.k, \
+        f"Inject: site {act.site!r} out of range"
+    site = eng.sites[act.site]
+    assert site.role == HOLDING, \
+        f"{act!r}: site is {site.role!r} -- an injection consumes a " \
+        f"matured (holding) state, nothing else"
     assert site.job == (act.node, g["rung"]), \
         f"site {act.site} holds {site.job}, not this gadget's " \
         f"({act.node}, {g['rung']})"
-    if act.mode == "rung":
-        # a parallel ladder continuing on the host it already owns: only the
-        # rung ops are added, the host and the data wire are untouched.
-        assert g["mode"] == "parallel" and g["phase"] == "need_state"
-        Gadgets.next_rung(eng, act.node, act.site)
-        # The state is COMMITTED the moment this action is accepted, so the
-        # site is in_use from here -- not from when the CX starts. Leaving
-        # it `holding` through that window made a committed state
-        # discardable (reviewer finding, 2026-09-22): a Discard would have
-        # been accepted, and the rung's CX would later have run against a
-        # freed patch. The hold entry stays for the CX's hand-over.
-        site.role = IN_USE
-        g["phase"] = "running"
-        return
+    # the held state's ANGLE must match what the rung needs (user audit,
+    # 2026-09-24): the job key alone does not carry the angle, and a
+    # wrong-angle state would inject the wrong rotation as a "success"
+    want = eng.rung_theta(g)
+    assert site.theta is not None and \
+        math.isclose(site.theta, want, rel_tol=1e-9, abs_tol=1e-12), \
+        f"{act!r}: held state is Rz({site.theta!r}), but gadget " \
+        f"{act.node} rung {g['rung']} needs Rz({want:.9g}) -- injecting " \
+        f"it would run the wrong rotation"
     held = eng.status[eng.aq(act.site)]
     assert held is None or held.owner in (None, act.node), \
         f"site {act.site} holds a state reserved for gadget {held.owner}, " \
         f"not {act.node}"
+    assert g["res_site"] is None, \
+        f"{act!r}: rotation has a host reserved at site " \
+        f"{g['res_site']} -- standard injection would leak the sticky " \
+        f"reservation forever (reserved -> parallel is the only exit)"
+    if act.node in eng.G:
+        # snapshot the chain urgency before expansion consumes the node, so
+        # a mid-ladder gadget (whose node is gone) keeps its priority.
+        # Sits AFTER all scheduler-facing checks: a rejected Inject must
+        # leave no trace, the snapshot included (validate-then-mutate).
+        g["prio"] = eng.coheight()[act.node]
     site.role = IN_USE
     eng.release(eng.aq(act.site))               # drop the 'holding' entry
     # Reserve the patch VISIBLY until its CX consumes it. The site role
@@ -1119,20 +1400,26 @@ def _do_inject(eng, act):
     # gadget, released only by the hand-over in _do_run.
     eng.occupy(eng.aq(act.site), "waiting injection", None, kind="wait",
                owner=act.node)
-    if act.mode == "parallel":
-        host = eng.sites[act.host]
-        assert host.role == FREE, f"host site is {host.role}"
-        host.role, host.job = IN_USE, (act.node, "host")
-        # Occupy it from the moment it is bound, not from when the opening CX
-        # runs. The site role already stops another gadget taking it, so this
-        # is about the record telling the truth: a reserved host is waiting,
-        # not idle.
-        eng.occupy(eng.aq(act.host), "waiting to host rotation", None,
-                   kind="wait", owner=act.node)
-        Gadgets.expand_parallel(eng, act.node, act.site, act.host)
-        eng.stats["par_grants"] += 1
-    else:
-        Gadgets.expand_standard(eng, act.node, act.site)
+    cx, _, _ = Gadgets.expand_standard(eng, act.node, act.site)
+    _start_cx(eng, cx)
+
+
+def _start_cx(eng, cx):
+    """Begin the injection's opening CX at the admission boundary itself.
+
+    ``Inject`` means "the gadget STARTS NOW" (user decision, 2026-09-24):
+    the old loop made the freshly inserted CX invisible to the same round's
+    `decide`, so every injection paid a full admission cycle before its CX
+    -- 3 cycles from admission to outcome instead of the standard
+    couple+measure 2. Starting it here is still the engine *obeying* the
+    scheduler's instruction, not planning: the CX goes through the ordinary
+    `_do_run` path, so readiness, occupancy and owner-gated hand-over are
+    validated exactly as if the scheduler had issued Run(cx) -- there is no
+    second, weaker way to start an operation. The MZ then becomes front
+    when the CX retires and starts at the next boundary as usual, so an
+    injection attempt bills CX + MZ = 2 cycles.
+    """
+    _do_run(eng, Run(cx))
 
 
 def _finish(eng):

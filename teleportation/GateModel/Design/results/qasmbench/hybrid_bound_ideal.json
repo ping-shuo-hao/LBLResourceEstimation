@@ -1,0 +1,242 @@
+[
+  {
+    "name": "teleportation_n3",
+    "n": 3,
+    "critical_path": 6,
+    "k_unlimited": 8,
+    "ideal_makespan": 6,
+    "data_wire": 6,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.0
+  },
+  {
+    "name": "toffoli_n3",
+    "n": 3,
+    "critical_path": 12,
+    "k_unlimited": 32,
+    "ideal_makespan": 15.5,
+    "data_wire": 12,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 29.166666666666668
+  },
+  {
+    "name": "fredkin_n3",
+    "n": 3,
+    "critical_path": 11,
+    "k_unlimited": 32,
+    "ideal_makespan": 13.58,
+    "data_wire": 11,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 23.454545454545453
+  },
+  {
+    "name": "wstate_n3",
+    "n": 3,
+    "critical_path": 29,
+    "k_unlimited": 32,
+    "ideal_makespan": 29.69,
+    "data_wire": 29,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 2.3793103448275907
+  },
+  {
+    "name": "qaoa_n3",
+    "n": 3,
+    "critical_path": 19,
+    "k_unlimited": 32,
+    "ideal_makespan": 24.98,
+    "data_wire": 19,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 31.473684210526315
+  },
+  {
+    "name": "basis_test_n4",
+    "n": 4,
+    "critical_path": 64,
+    "k_unlimited": 64,
+    "ideal_makespan": 65.31,
+    "data_wire": 64,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 2.0468750000000036
+  },
+  {
+    "name": "vqe_uccsd_n4",
+    "n": 4,
+    "critical_path": 144,
+    "k_unlimited": 16,
+    "ideal_makespan": 148.52,
+    "data_wire": 144,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 3.138888888888896
+  },
+  {
+    "name": "simon_n6",
+    "n": 5,
+    "critical_path": 27,
+    "k_unlimited": 40,
+    "ideal_makespan": 27.71,
+    "data_wire": 27,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 2.629629629629633
+  },
+  {
+    "name": "pea_n5",
+    "n": 5,
+    "critical_path": 83,
+    "k_unlimited": 40,
+    "ideal_makespan": 86.46,
+    "data_wire": 84,
+    "data_wire_gap": 1.2048192771084338,
+    "makespan_gap": 4.168674698795173
+  },
+  {
+    "name": "sat_n7",
+    "n": 7,
+    "critical_path": 89,
+    "k_unlimited": 56,
+    "ideal_makespan": 89.79,
+    "data_wire": 89,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.8876404494382093
+  },
+  {
+    "name": "hhl_n7",
+    "n": 7,
+    "critical_path": 1845,
+    "k_unlimited": 56,
+    "ideal_makespan": 1853,
+    "data_wire": 1845,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.43360433604336046
+  },
+  {
+    "name": "qpe_n9",
+    "n": 9,
+    "critical_path": 89,
+    "k_unlimited": 36,
+    "ideal_makespan": 91.47,
+    "data_wire": 89,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 2.775280898876403
+  },
+  {
+    "name": "adder_n10",
+    "n": 10,
+    "critical_path": 99,
+    "k_unlimited": 40,
+    "ideal_makespan": 99.71,
+    "data_wire": 99,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.7171717171717109
+  },
+  {
+    "name": "ising_n10",
+    "n": 10,
+    "critical_path": 70,
+    "k_unlimited": 320,
+    "ideal_makespan": 104.1,
+    "data_wire": 70,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 48.71428571428571
+  },
+  {
+    "name": "sat_n11",
+    "n": 11,
+    "critical_path": 405,
+    "k_unlimited": 44,
+    "ideal_makespan": 405.75,
+    "data_wire": 405,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.18518518518518517
+  },
+  {
+    "name": "multiply_n13",
+    "n": 13,
+    "critical_path": 39,
+    "k_unlimited": 52,
+    "ideal_makespan": 41.77,
+    "data_wire": 39,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 7.102564102564111
+  },
+  {
+    "name": "gcm_h6",
+    "n": 13,
+    "critical_path": 3809,
+    "k_unlimited": 52,
+    "ideal_makespan": 3811.41,
+    "data_wire": 3809,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.0632711997899673
+  },
+  {
+    "name": "qf21_n15",
+    "n": 15,
+    "critical_path": 233,
+    "k_unlimited": 60,
+    "ideal_makespan": 235.56,
+    "data_wire": 233,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 1.0987124463519322
+  },
+  {
+    "name": "multiplier_n15",
+    "n": 15,
+    "critical_path": 235,
+    "k_unlimited": 60,
+    "ideal_makespan": 237.73,
+    "data_wire": 235,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 1.16170212765957
+  },
+  {
+    "name": "bigadder_n18",
+    "n": 18,
+    "critical_path": 152,
+    "k_unlimited": 72,
+    "ideal_makespan": 152.77,
+    "data_wire": 152,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.5065789473684278
+  },
+  {
+    "name": "qft_n18",
+    "n": 18,
+    "critical_path": 133,
+    "k_unlimited": 288,
+    "ideal_makespan": 137.51,
+    "data_wire": 134,
+    "data_wire_gap": 0.7518796992481203,
+    "makespan_gap": 3.3909774436090157
+  },
+  {
+    "name": "qram_n20",
+    "n": 20,
+    "critical_path": 138,
+    "k_unlimited": 40,
+    "ideal_makespan": 138.75,
+    "data_wire": 138,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 0.5434782608695652
+  },
+  {
+    "name": "swap_test_n25",
+    "n": 25,
+    "critical_path": 110,
+    "k_unlimited": 100,
+    "ideal_makespan": 111.76,
+    "data_wire": 110,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 1.6000000000000048
+  },
+  {
+    "name": "ising_n26",
+    "n": 26,
+    "critical_path": 15,
+    "k_unlimited": 416,
+    "ideal_makespan": 30.83,
+    "data_wire": 15,
+    "data_wire_gap": 0.0,
+    "makespan_gap": 105.53333333333332
+  }
+]

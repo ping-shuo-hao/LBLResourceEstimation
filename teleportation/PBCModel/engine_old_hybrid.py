@@ -1,0 +1,1419 @@
+#!/usr/bin/env python3
+"""PBCModel engine, OLD HYBRID (preserved 2026-10-08, user decision).
+
+This is the relocation engine exactly as it was before the n+k redesign
+(engine.py), kept for comparison and so the redesign can be reverted:
+the strategy formerly called 'hybrid' is named 'old_hybrid' here, and
+the 'dedicated' strategy is removed. Layout: the grid is laid out for
+num_qubits + extra_slots; every spare position (requested extras plus
+the grid's natural slack) becomes a host-only SLOT tile that idle
+routing may use. Behaviour is bit-identical to the pre-redesign hybrid
+(identity-checked on 288 configurations).
+
+RESCQ's Dynamic ("rescq") scheduling core, ported to Python, running
+the parallel-correction (relocation) strategy.
+The project's baseline is the C++ build in baseline/ (pristine RESCQ +
+the Clifford correction); there is no baseline mode here (the former
+`parallel=False` Python baseline was removed 2026-10-07, user
+decision). RESCQ itself is never modified; this file reimplements the
+semantics of RESCQ/simulator/{BaseStarArchitecture,
+DynamicStarArchitecture,Gate,LogicalQubit}.cpp for the standard path
+that hybrid runs for every rotation it does not relocate, and adds the
+relocation gadget from the gate-model work under the rules VERIFIED by
+exact state-vector simulation in
+teleportation/tests/test_zz_compiled_gadget.py (2026-10-03, user
+design):
+
+    open:  host |+>, measure Z_q Z_h -> m0    (1 cycle, data + host tiles)
+    rung:  RESCQ's own injection primitive on the host (ZZ 1 cycle /
+           L 2 cycles): joint Z_h Z_r outcome s'_k + resource MX x'_k;
+           terminate iff s'_k XOR m0 XOR parity(f) == 0; a failure whose
+           doubled angle is Clifford ends in a 2-cycle on-host Clifford
+           TAIL, Rz((-1)^(m0 XOR f) * theta), recorded in clifford_ops
+    fold:  MX(host), 1 cycle; frame label M = m XOR (XOR of x'_k);
+           residue Z^M tracked by the offline criterion sets.
+
+The standard path's Clifford residual after a failed dyadic injection
+is Rz((-1)^f * theta) on the data, likewise recorded in clifford_ops.
+
+Speculation rule = RESCQ's own (user decision): the angle doubles AT
+INJECTION (its outcome is drawn when the injection completes), so
+preparation for the (potential) next rung races immediately — the frame
+gates only BRANCH COMMITMENT (declaring benign -> fold, or injecting
+the next rung). Speculative copies are discarded instantly on a benign
+resolution, RESCQ's own discard semantics.
+
+Faithfulness notes (deviations are deliberate and local):
+  * all base-path logic (JIT prep windows, racing on every free adjacent
+    candidate, instant loser discard, MST recomputation with busy-time
+    edge weights, path DFS, patch rotations, billing constants) mirrors
+    the C++ line by line;
+  * RNG streams are NOT the C++ streams (prep draws via the
+    oracle-validated rz_factory port; coins via an independent stream),
+    so agreement with the binary is statistical, not bitwise;
+  * active host tiles are excluded from new MST edge sets so CNOT
+    routing detours around parked hosts (the a10 rule: a bound host is
+    never offered).
+
+Every tile occupation is recorded in `self.events`; tests/test_realizability
+audits them for overlaps, unclaimed use, and rule violations.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import numpy as np                                                  # noqa: E402
+
+from teleportation.GateModel.Design.rz_factory import RzFactoryModel  # noqa: E402
+from teleportation.GateModel.Design.Gate_tracking import compile_frames  # noqa: E402
+from teleportation.PBCModel.circuits import to_gatenodes            # noqa: E402
+
+# RESCQ billing constants (BaseStarArchitecture.hpp:189), in logical cycles
+RZ_L_INJECTION_TIME = 2.0
+RZ_ZZ_INJECTION_TIME = 1.0
+CLIFFORD_TIME = 2.0
+CNOT_COMPLETION_TIME = 2.0
+ROTATION_TIME = 3.0
+MST_COMPUTATION_TIME = 100.0
+# parallel-arm constants (user spec)
+OPEN_TIME = 1.0            # ZZ opening merge, data + host
+MX_TIME = 1.0              # fold-back MX on the host
+STALL_RELEASE = 200.0      # a commitment stall older than this drops its
+                           # speculative prep claims (liveness; see
+                           # _process_gadget) -- same family as REROUTE_AFTER
+
+EPS = 1e-9
+
+
+def is_non_clifford(theta):
+    """RzGate::isNonClifford, including its asymmetric fmod."""
+    return abs(math.fmod(theta, math.pi / 2)) > 1e-6
+
+
+class Tile:
+    __slots__ = ("row", "col", "kind", "rotated", "busy", "expected_until",
+                 "queue")
+
+    def __init__(self, row, col, kind):
+        self.row, self.col, self.kind = row, col, kind
+        self.rotated = False
+        self.busy = [(0.0, 0.0)]            # list of (start, end), appended
+        self.expected_until = 0.0
+        self.queue = []                     # list of (owner, assoc) claims
+
+    # -- busy bookkeeping (LogicalQubit.cpp) --------------------------------
+    def busy_until(self):
+        return self.busy[-1][1]
+
+    def set_busy(self, s, e, expected=None):
+        self.busy.append((s, e))
+        self.expected_until = e if expected is None else expected
+
+    def set_free_after(self, t):
+        """AncillaQubit::setFreeAfter — truncate the last interval."""
+        s, e = self.busy[-1]
+        if e <= t:
+            return
+        if s > t:
+            self.busy.pop()
+        else:
+            self.busy[-1] = (s, t)
+        self.expected_until = min(t, self.busy[-1][1])
+
+    def expected_busy_until(self, t):
+        if self.busy_until() <= t:
+            return self.busy_until()
+        return self.expected_until
+
+    def total_busy(self, a, b):
+        tot = 0.0
+        for s, e in self.busy:
+            if e <= a:
+                continue
+            if s >= b:
+                break
+            tot += min(e, b) - max(s, a)
+        return tot
+
+    # -- queue (the universal claim mutex) ----------------------------------
+    def push(self, owner, assoc=None):
+        self.queue.append((owner, assoc))
+
+    def top(self):
+        return self.queue[0][0] if self.queue else None
+
+    def remove(self, owner, assoc=None):
+        self.queue.remove((owner, assoc))
+
+    def pending(self):
+        return len(self.queue)
+
+
+class Rz:
+    """RzGate / HadamardGate state (name 'Rz' or 'Hadamard')."""
+    __slots__ = ("gid", "name", "qubit", "theta", "succeeded", "in_prep",
+                 "preparing", "start", "std_bit", "std_wait", "std_since",
+                 "prep_ready", "corr_par")
+
+    def __init__(self, gid, name, qubit, theta):
+        self.gid, self.name, self.qubit, self.theta = gid, name, qubit, theta
+        self.succeeded = False
+        self.in_prep = True
+        self.preparing = []                 # list of (anc, corner|None)
+        self.start = None
+        self.std_bit = None                 # published, undecided outcome
+        self.std_wait = None                # None | "fly" | "frame"
+        self.std_since = None               # frame-stall clock
+        self.prep_ready = {}                # (anc, corner) -> finish time
+        self.corr_par = None                # frame parity of the last FAILED
+        #                                     decision (None: no correction)
+
+    def non_clifford(self):
+        if self.name == "Hadamard":
+            return False
+        return is_non_clifford(self.theta)
+
+
+class Cnot:
+    __slots__ = ("gid", "control", "target", "start")
+
+    def __init__(self, gid, c, t):
+        self.gid, self.control, self.target = gid, c, t
+        self.start = None
+
+
+class HostGadget:
+    """A relocated rotation living on its host tile (parallel arm only)."""
+    __slots__ = ("gid", "src", "host", "theta", "rung", "m0", "bit",
+                 "phase", "preparing", "label", "crit", "kind",
+                 "opened_at", "stall_steps", "start", "in_prep",
+                 "stall_since", "z_vertical", "xpar", "prep_ready", "fpar")
+    # phase: 'open' -> 'ladder' (bit None: needs injection; bit set:
+    #        awaiting commitment) -> 'tail' -> 'fold' -> 'done'
+
+    def __init__(self, gid, src, host, theta, label, crit, kind):
+        self.gid, self.src, self.host = gid, src, host
+        self.theta = theta
+        self.rung = 1
+        self.m0 = None
+        self.bit = None
+        self.phase = "open"
+        self.preparing = []
+        self.label = label
+        self.crit = crit
+        self.kind = kind                    # 'general' | 'tlike'
+        self.opened_at = None
+        self.stall_steps = 0
+        self.stall_since = None
+        self.start = None
+        self.in_prep = True
+        self.z_vertical = True              # Z axis, fixed at the open
+        self.xpar = 0                       # xor of resource MX bits x'_k
+        self.prep_ready = {}                # (anc, corner) -> finish time
+        self.fpar = 0                       # frame parity at the latest
+        #                                     commitment (tail sign input)
+
+
+class Engine:
+    def __init__(self, num_qubits, gates, d=3, p=1e-3, seed=0,
+                 mst_freq=100.0, host_cap=None,
+                 record_events=True, host_strategy="old_hybrid",
+                 extra_slots=0):
+        # ---- layout (main.cpp + generateDataQubitIndices, cF = 0) --------
+        # host_strategy: 'dedicated' (host only on reserved slot tiles)
+        # or 'hybrid' (host-only slots, coheight entitlement). An earlier
+        # 'adjacent' policy (Z-neighbour host, 2026-10-03) was REMOVED on
+        # user decision 2026-10-05: parking beside the data qubit blocks
+        # the next rotation's own prep sites (measured 2-5x slower).
+        # extra_slots grows the grid as if the circuit had that many more
+        # qubits (uncapped since 2026-10-07, user decision; it was capped
+        # at 2x the qubit count, so layouts with extra_slots <= num_qubits
+        # are unchanged); the phantom data positions become 'anc' slot
+        # tiles with their own lanes. With extra_slots=0 and no dedicated
+        # strategy the layout is bit-identical to the oracle-validated
+        # original.
+        if host_strategy != "old_hybrid":
+            raise ValueError(f"unknown host_strategy {host_strategy!r}")
+        self.num_qubits = num_qubits
+        self.host_strategy = host_strategy
+        self.extra_slots = extra_slots
+        eff = num_qubits + extra_slots
+        per_row = math.ceil(math.sqrt(eff))
+        per_col = math.ceil(eff / per_row)
+        self.n_data = per_row * per_col
+        self.rows, self.cols = per_row * 2, per_col * 2
+        self.data = {}                       # qubit id -> Tile
+        self.tiles = {}                      # (row, col) -> Tile
+        qid, row = 0, 1
+        while qid < self.n_data:
+            self.data[qid] = Tile(row, 0, "data")
+            qid += 1
+            col = 2
+            while col < self.cols - 1 and qid < self.n_data:
+                self.data[qid] = Tile(row, col, "data")
+                qid += 1
+                col += 2
+            row |= 1
+            row += 2
+        data_coords = {(t.row, t.col) for t in self.data.values()}
+        for t in self.data.values():
+            self.tiles[(t.row, t.col)] = t
+        for r in range(self.rows):
+            for c in range(self.cols):
+                if (r, c) not in data_coords:
+                    self.tiles[(r, c)] = Tile(r, c, "anc")
+        # phantom data positions (qid >= num_qubits: requested extras
+        # plus the grid's natural slack) become slot tiles -- the only
+        # legal host sites
+        self.slot_tiles = set()
+        for qid in range(num_qubits, self.n_data):
+            t = self.data.pop(qid)
+            t.kind = "anc"
+            self.slot_tiles.add(t)
+
+        # ---- gates --------------------------------------------------------
+        self.gates = []
+        for gid, g in enumerate(gates):
+            if g[0] == "rz":
+                self.gates.append(Rz(gid, "Rz", g[1], g[2]))
+            elif g[0] == "h":
+                self.gates.append(Rz(gid, "Hadamard", g[1], 0.0))
+            else:
+                self.gates.append(Cnot(gid, g[1], g[2]))
+        for g in self.gates:
+            if isinstance(g, Cnot):
+                self.data[g.control].push(g)
+                self.data[g.target].push(g)
+            else:
+                self.data[g.qubit].push(g)
+
+        # ---- clocks / rng / bookkeeping -----------------------------------
+        self.d, self.p = d, p
+        self.t = 0.0
+        self.mst_freq = mst_freq
+        self._heap, self._in_heap = [], set()
+        self._push_time(0.0)
+        self.fac = RzFactoryModel(d, p, rng=seed, clifford_check=False)
+        self.coin = np.random.default_rng((seed << 16) ^ 0xC01A)
+        self._exp_prep = {}                 # theta-independent (eps = p)
+        self.free_info = {q: 0.0 for q in self.data}
+        self.rz_frontier = set()            # (-pending, qubit)
+        self.cx_frontier = set()
+        self.in_frontier = set()
+        self.paths = {}                     # (q1,q2) sorted -> (mask, path)
+        self.msts = {}                      # avail_time -> set of edges
+        self.stats = {"CNOT": [], "Hadamard": [], "Rz": [], "prepare": [],
+                      "open": [], "MX": [], "stall_steps": 0,
+                      "relocations": 0, "starved_flags": 0}
+        self.events = [] if record_events else None
+
+        # ---- relocation (host strategies) ---------------------------------
+        self.host_cap = host_cap
+        self.gadgets = []
+        self.active_hosts = set()           # Tile objects parked as hosts
+        self._host_release = []             # heap: (fold end, id, tile)
+        # hybrid strategy (user design 2026-10-05; REDESIGNED
+        # 2026-10-06: arrival-time assignment like dedicated, scarcity
+        # arbitrated by weighted coheight. Slot bindings + RESCQ-style
+        # prefetch were removed the same day: a 6-arm ablation traced
+        # the hybrid-vs-dedicated deficit to reservations idling slots
+        # against READY arrivals -- 99-100 % of denials happened while
+        # a reserved slot sat idle, 36-81 % of them priority
+        # INVERSIONS from stale bindings)
+        self.cohei = {}
+        if host_strategy == "old_hybrid":
+            last = {}
+            for g in reversed(self.gates):
+                qs = ((g.control, g.target) if isinstance(g, Cnot)
+                      else (g.qubit,))
+                w = self._gate_weight(g)
+                best = max((last.get(q, 0.0) for q in qs), default=0.0)
+                self.cohei[g.gid] = w + best
+                for q in qs:
+                    last[q] = self.cohei[g.gid]
+        self.resolved = {}                  # label -> bit M (fold labels)
+        self.realized = set()               # labels of relocated gadgets
+        self.frame_log = []
+        # measurement completion model (user protocol 2026-10-06): raw
+        # outcomes are SAMPLED AND PUBLISHED only when their measurement
+        # interval ends; decisions are functions of published bits, so
+        # early feedforward is impossible by construction
+        self.meas_queue = []                # heap: (end, gid, seq, kind, gad)
+        self.meas_record = []               # (end, gid, kind, bits...)
+        self._meas_seq = 0
+        # every Clifford CORRECTION as an explicit operation, like a
+        # circuit rz: (start, end, gid, kind, (row, col), theta) with
+        # kind 'tail' (on the host) or 'corr' (standard residual on the
+        # data). theta is SIGNED -- the frame fixes the orientation
+        # (S vs S-dagger), which no measurement outcome absorbs:
+        #   tail  (-1)^(m0 xor f) * theta_stored
+        #   corr  (-1)^f * theta_stored
+        # f = the effective-frame parity of the failing decision
+        # (state-vector verified, tests/test_clifford_sign.py)
+        self.clifford_ops = []
+        comp = compile_frames(to_gatenodes(gates))
+        self.ann = comp.annotations         # gid -> Annotation
+
+        self._compute_mst(-MST_COMPUTATION_TIME)
+
+    # ------------------------------------------------------------------ util
+    def _push_time(self, t):
+        # EXACT times, like the C++'s std::set<double>. Rounding here
+        # (an early version used round(t, 6)) desynchronises the wake-up
+        # from busy_until by ~5e-7 -- larger than EPS -- so a ready
+        # injection finds no winner and the engine sleeps to the next
+        # MST tick. At d=13 every prep is a non-representable k/13 and
+        # the bug quantised whole runs to 100-cycle tails (+84% on VQE);
+        # at d=3 most preps are exactly 2.0 cycles, which hid it.
+        if t not in self._in_heap:
+            self._in_heap.add(t)
+            heapq.heappush(self._heap, t)
+
+    def _record(self, tile, s, e, tag, gid):
+        if self.events is not None:
+            self.events.append((tile.row, tile.col, s, e, tag, gid))
+
+    def _busy(self, tile, s, e, tag, gid, expected=None):
+        tile.set_busy(s, e, expected)
+        self._record(tile, s, e, tag, gid)
+
+    def _anc(self, r, c):
+        t = self.tiles.get((r, c))
+        return t if t is not None and t.kind == "anc" else None
+
+    def force_coins(self, bits):
+        """Tests: replace the coin stream with a script. Runs out loudly."""
+        it = iter(bits)
+        self._coin = lambda: next(it)
+
+    def _coin(self):
+        return int(self.coin.random() < 0.5)
+
+    def _prep_sample(self):
+        return self.fac.sample_prepare_trace(0.3).total_rounds / self.d
+
+    def _prep_expected(self):
+        if "E" not in self._exp_prep:
+            self._exp_prep["E"] = self.fac.expected_prepare_rounds(0.3) / self.d
+        return self._exp_prep["E"]
+
+    # -------------------------------------------------- candidate enumeration
+    def _single_qubit_candidates(self, tile, non_clifford):
+        """DynamicStarArchitecture::_getAncillasOfSingleQubitGate.
+        Under the HYBRID strategy, slot tiles are host-only: they are
+        never offered as prep/injection sites (dedicated is untouched --
+        the guard is strategy-gated)."""
+        hyb = self.host_strategy == "old_hybrid"
+        out = []
+        r, c = tile.row, tile.col
+        zn = ([(r - 1, c), (r + 1, c)] if tile.rotated
+              else [(r, c - 1), (r, c + 1)])
+        xn = ([(r, c - 1), (r, c + 1)] if tile.rotated
+              else [(r - 1, c), (r + 1, c)])
+        for rc in zn:
+            a = self._anc(*rc)
+            if a is not None and a.top() is None \
+                    and a.busy_until() <= self.t + EPS \
+                    and not (hyb and a in self.slot_tiles):
+                out.append((a, None))
+        for rc in xn:
+            corner = self._anc(*rc)
+            if corner is None or (hyb and corner in self.slot_tiles):
+                continue
+            if not non_clifford:
+                if corner.top() is None and corner.busy_until() <= self.t + EPS:
+                    out.append((corner, None))
+            else:
+                nxt = ([(corner.row, corner.col - 1), (corner.row, corner.col + 1)]
+                       if tile.rotated
+                       else [(corner.row - 1, corner.col), (corner.row + 1, corner.col)])
+                for rc2 in nxt:
+                    a2 = self._anc(*rc2)
+                    if a2 is not None and a2.top() is None \
+                            and a2.busy_until() <= self.t + EPS \
+                            and not (hyb and a2 in self.slot_tiles):
+                        out.append((a2, corner))
+        return out
+
+    def _host_candidates(self, host, z_vertical):
+        """Prep sites for a HOST-anchored injection, ORIENTATION-AWARE
+        (2026-10-06 fix). The host is an ordinary patch whose Z axis is
+        fixed when it is created at the open (the boundary facing the
+        opening must be Z, a free choice at creation and never after).
+        The two Z-axis neighbours are ZZ sites (1-cycle injection); the
+        perpendicular X-boundary sides are reachable only through the
+        L tier -- the X-side neighbour acts as a CORNER, claimed even
+        while busy exactly like the data-anchored enumeration and
+        checked free only at injection, with the state grown on the
+        corner's far neighbours (2-cycle injection: a bent-patch step
+        plus the merge). An earlier version offered 1-cycle ZZ on all
+        four sides; that idealisation under-billed a measured 47 % of
+        rung injections and is gone."""
+        hyb = self.host_strategy == "old_hybrid"
+        r, c = host.row, host.col
+        if z_vertical:
+            zn = ((r - 1, c), (r + 1, c))
+            xn = ((r, c - 1), (r, c + 1))
+        else:
+            zn = ((r, c - 1), (r, c + 1))
+            xn = ((r - 1, c), (r + 1, c))
+        out = []
+        for rc in zn:
+            a = self._anc(*rc)
+            if a is None or (hyb and a in self.slot_tiles):
+                continue
+            if a.top() is None and a.busy_until() <= self.t + EPS:
+                out.append((a, None))
+        for rc in xn:
+            corner = self._anc(*rc)
+            if corner is None or (hyb and corner in self.slot_tiles):
+                continue
+            hops = (((corner.row, corner.col - 1),
+                     (corner.row, corner.col + 1)) if z_vertical else
+                    ((corner.row - 1, corner.col),
+                     (corner.row + 1, corner.col)))
+            for rc2 in hops:
+                a2 = self._anc(*rc2)
+                if a2 is None or a2 is host \
+                        or (hyb and a2 in self.slot_tiles):
+                    continue
+                if a2.top() is None and a2.busy_until() <= self.t + EPS:
+                    out.append((a2, corner))
+        return out
+
+    # ------------------------------------------------------------ MST / paths
+    def _compute_mst(self, start):
+        # idle slots are ordinary bus vertices under EVERY strategy
+        # (routing parity with dedicated, user decision 2026-10-06);
+        # an actively hosting slot is excluded like any active host
+        edges = []
+        for (r, c), tile in self.tiles.items():
+            if tile.kind != "anc" or tile in self.active_hosts:
+                continue
+            w1 = tile.total_busy(self.t - MST_COMPUTATION_TIME, self.t)
+            for rc in ((r, c + 1), (r + 1, c), (r - 1, c), (r, c - 1)):
+                nb = self._anc(*rc)
+                if nb is None or nb in self.active_hosts:
+                    continue
+                a, b = sorted([(r, c), (nb.row, nb.col)])
+                w = max(w1, nb.total_busy(self.t - MST_COMPUTATION_TIME, self.t))
+                edges.append((w, a, b))
+        edges.sort()
+        parent = {}
+
+        def find(x):
+            while parent.get(x, x) != x:
+                parent[x] = parent.get(parent[x], parent[x])
+                x = parent[x]
+            return x
+
+        mst = set()
+        for w, a, b in edges:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[ra] = rb
+                mst.add((a, b))
+        self.msts[start + MST_COMPUTATION_TIME] = mst
+        self._push_time(start + self.mst_freq)
+
+    def _current_mst(self):
+        live = sorted(k for k in self.msts if k <= self.t + EPS)
+        for k in live[:-1]:
+            del self.msts[k]
+        return self.msts[min(self.msts)]
+
+    def _dfs_path(self, tree, q1, n1, q2, n2):
+        """DynamicStarArchitecture::_getPath: DFS over tree edges, neighbour
+        order (R, D, U, L); returns (max busy_until along, path) or None."""
+        path = [q1]
+        visited = set()
+
+        def dfs(a):
+            visited.add((a.row, a.col))
+            path.append(a)
+            if a is n2:
+                return a.busy_until()
+            for rc in ((a.row, a.col + 1), (a.row + 1, a.col),
+                       (a.row - 1, a.col), (a.row, a.col - 1)):
+                nb = self._anc(*rc)
+                if nb is None or (rc in visited):
+                    continue
+                e = tuple(sorted([(a.row, a.col), rc]))
+                if e not in tree:
+                    continue
+                ret = dfs(nb)
+                if ret is not None:
+                    return max(ret, a.busy_until())
+            path.pop()
+            return None
+
+        ret = dfs(n1)
+        if ret is None:
+            return None
+        path.append(q2)
+        return ret, path
+
+    def _connect(self, cnot, q1, q2):
+        key = tuple(sorted([(q1.row, q1.col), (q2.row, q2.col)]))
+        if key in self.paths:
+            return self.paths[key]
+        tree = self._current_mst()
+        earliest = max(self.t, q1.busy_until(), q2.busy_until())
+
+        def z_nb(tile):
+            return ([(tile.row - 1, tile.col), (tile.row + 1, tile.col)]
+                    if tile.rotated
+                    else [(tile.row, tile.col - 1), (tile.row, tile.col + 1)])
+
+        def x_nb(tile):
+            return ([(tile.row, tile.col - 1), (tile.row, tile.col + 1)]
+                    if tile.rotated
+                    else [(tile.row - 1, tile.col), (tile.row + 1, tile.col)])
+
+        best = None
+        for c_rot in (False, True):
+            for t_rot in (False, True):
+                # mirrors _connectQubits: control side uses X-neighbours
+                # under the rotate-first hypothesis, else Z; target the
+                # reverse -- both honouring the tile's CURRENT orientation
+                cns = x_nb(q1) if c_rot else z_nb(q1)
+                tns = z_nb(q2) if t_rot else x_nb(q2)
+                for rc_a in cns:
+                    a = self._anc(*rc_a)
+                    if a is None:
+                        continue
+                    for rc_b in tns:
+                        b = self._anc(*rc_b)
+                        if b is None:
+                            continue
+                        got = self._dfs_path(tree, q1, a, q2, b)
+                        if got is None:
+                            continue
+                        start, path = got
+                        # NOTE a parked host on a (one-tick-stale) tree
+                        # path is deliberately NOT penalised or skipped
+                        # here: both were tried and measured worse than
+                        # camping on the queue mutex, which typically
+                        # clears in ~a tenancy (~10 cycles) and keeps
+                        # this CNOT's FIFO position on every tile.
+                        start = max(start, earliest)
+                        if c_rot:
+                            rs = max(self.t, q1.busy_until(),
+                                     a.expected_busy_until(self.t))
+                            start = max(start, rs + ROTATION_TIME)
+                        if t_rot:
+                            rs = max(self.t, q2.busy_until(),
+                                     b.expected_busy_until(self.t))
+                            start = max(start, rs + ROTATION_TIME)
+                        mask = ((c_rot ^ q1.rotated) << 1) | (t_rot ^ q2.rotated)
+                        if best is None or start < best[0] - EPS:
+                            best = (start, mask, path)
+        if best is None:
+            # All four hypotheses failed: with enough parked hosts the
+            # host-excluded MST is a forest right now, so no tree path
+            # joins these endpoints. Defer to the next MST rebuild --
+            # host ladders never need routes (preps, rungs and folds are
+            # all host-anchored), so tenancies always end and the lanes
+            # reconnect. Counted in stats, never silent.
+            self.stats["route_defer"] = self.stats.get("route_defer", 0) + 1
+            self._push_time((math.floor(self.t / self.mst_freq) + 1)
+                            * self.mst_freq)
+            return None
+        _, mask, path = best
+        for tile in path[1:-1]:
+            tile.push(cnot)
+        self.paths[key] = (mask, path, self.t)
+        return self.paths[key]
+
+    # -------------------------------------------------------------- CNOT exec
+    def _rotate(self, data_tile, anc, gate):
+        # the data-tile guard is unreachable in C++-equivalent flows
+        # (sticky paths keep the same busy ancilla as partner for the
+        # whole rotation) but OUR reroute can re-enter within the
+        # 3-cycle window with a fresh free ancilla -- without the guard
+        # the patch double-bills mid-rotation (soak caught 9/1440)
+        if anc.busy_until() > self.t + EPS or anc.top() is not data_tile.top() \
+                or data_tile.busy_until() > self.t + EPS:
+            return 0
+        data_tile.rotated = not data_tile.rotated
+        self._busy(data_tile, self.t, self.t + ROTATION_TIME, "rotate", gate.gid)
+        self._busy(anc, self.t, self.t + ROTATION_TIME, "rotate", gate.gid)
+        self._push_time(self.t + ROTATION_TIME)
+        return 1
+
+    REROUTE_AFTER = 200.0   # liveness deviation from the C++ (see README):
+    # a path blocked this long releases its claims and reroutes over the
+    # current busy-weighted MST, breaking FIFO circular waits that the
+    # C++ only avoids by chance tie-breaking.
+
+    def _release_path(self, g, key):
+        self.stats["reroutes"] = self.stats.get("reroutes", 0) + 1
+        mask, path, _ = self.paths.pop(key)
+        for tile in path[1:-1]:
+            try:
+                tile.remove(g)
+            except ValueError:
+                pass
+
+    def _execute_cnot(self, g):
+        if g.start is None:
+            g.start = self.t
+        q1, q2 = self.data[g.control], self.data[g.target]
+        key = tuple(sorted([(q1.row, q1.col), (q2.row, q2.col)]))
+        got = self._connect(g, q1, q2)
+        if got is None:
+            return                      # lanes severed; retry next MST tick
+        mask, path, t0 = got
+        # rotation handling, mirroring the C++ exactly. CRUCIAL subtlety
+        # (bug fixed 2026-10-05): the C++ binds the stored mask BY VALUE,
+        # so the ^= after a successful rotation is local bookkeeping for
+        # THIS call's completion check only -- the stored mask stays the
+        # connect-time hypothesis, and on the next call the condition
+        # (maskbit ^ rotated) reads 0 because the qubit's rotation
+        # persisted. Persisting the flipped mask (an early version did)
+        # inverts its meaning and the tile rotates forever, 3 cycles a
+        # time, until a reroute rebuilds the path (binary: 1 rotation in
+        # 3 debug runs of QAOAVanilla; the buggy port: 67 on one gate).
+        if (mask >> 1) ^ q1.rotated:
+            mask ^= self._rotate(q1, path[1], g) << 1
+        if (mask ^ q2.rotated) & 1:
+            mask ^= self._rotate(q2, path[-2], g)
+        if mask ^ ((q1.rotated << 1) | q2.rotated):
+            if self.t - t0 >= self.REROUTE_AFTER - EPS:
+                self._release_path(g, key)
+            else:
+                self._push_time(t0 + self.REROUTE_AFTER)
+            return
+        for tile in path:
+            if tile.busy_until() > self.t + EPS or tile.top() is not g:
+                if self.t - t0 >= self.REROUTE_AFTER - EPS:
+                    self._release_path(g, key)
+                else:
+                    self._push_time(t0 + self.REROUTE_AFTER)
+                return
+        end = self.t + CNOT_COMPLETION_TIME
+        self.cx_frontier.discard((-q1.pending(), g.control))
+        self.in_frontier.discard(g.control)
+        self.in_frontier.discard(g.target)
+        for tile in path:
+            self._busy(tile, self.t, end, "cnot", g.gid)
+            if tile.kind == "anc":
+                tile.remove(g)
+        q1.remove(g)
+        q2.remove(g)
+        self.free_info[g.control] = self.t
+        self.free_info[g.target] = self.t
+        self._push_time(self.t)            # same-instant successors
+        self._push_time(end)
+        del self.paths[tuple(sorted([(q1.row, q1.col), (q2.row, q2.col)]))]
+        self.stats["CNOT"].append(end - g.start)
+
+    # ---------------------------------------------------------------- Rz prep
+    def _process_prep(self, anchor_tile, owner, theta, non_clifford,
+                      info_time, preparing, z_vertical=True):
+        """BaseStarArchitecture::_processRzPreparation, anchored at
+        `anchor_tile` (a data tile in the base path, the HOST in the
+        parallel ladder).
+
+        The `in_prep` gate replicates the C++'s crucial (and easy to miss)
+        stabilizer: removeExecutingAncillaQubits sets _inPreparation=false
+        on EVERY removal -- loser-clearing included -- and only the next
+        injection's setSucceeded re-arms it. Without this, prep re-claims
+        freed candidates in an infinite same-instant loop (confirmed
+        against the binary's debug trace: exactly 3 visits at t=0, the
+        third claiming nothing)."""
+        if not owner.in_prep:
+            return
+        if getattr(owner, "succeeded", False) \
+                and abs(anchor_tile.busy_until() - self.t) <= EPS:
+            return
+        exp = self._prep_expected() if non_clifford else 0.0
+        earliest = max(info_time, self.t - exp)
+        if earliest > self.t + EPS:
+            self._push_time(earliest)
+            return
+        finishes = []
+        have = {(a.row, a.col, (c.row, c.col) if c else None)
+                for a, c in preparing}
+        if anchor_tile.kind == "anc":          # host-anchored ladder prep
+            cands = self._host_candidates(anchor_tile, z_vertical)
+        else:
+            cands = self._single_qubit_candidates(anchor_tile, non_clifford)
+        for a, corner in cands:
+            key = (a.row, a.col, (corner.row, corner.col) if corner else None)
+            if key in have:
+                continue
+            actual = self._prep_sample() if non_clifford else 0.0
+            a.push(owner)
+            if corner is not None:
+                corner.push(owner, a)
+            self._busy(a, self.t, self.t + actual, "prep", -1,
+                       expected=self.t + exp)
+            preparing.append((a, corner))
+            owner.prep_ready[(a, corner)] = self.t + actual
+            finishes.append(self.t + actual)
+            if non_clifford:
+                self.stats["prepare"].append(actual)
+        if finishes:
+            self._push_time(min(finishes))
+
+    def _clear_preparing(self, owner, preparing, keep=None):
+        for a, corner in list(preparing):
+            if keep is not None and a is keep[0] and corner is keep[1]:
+                continue
+            a.remove(owner)
+            a.set_free_after(self.t)
+            if corner is not None:
+                # the C++ (removeExecutingAncillaQubits) calls
+                # setFreeAfter ONLY on the billed prep tile; the corner
+                # was claimed but never billed, so truncating it here
+                # (an early version did) erases whatever interval is
+                # last on that tile -- the soak caught a CNOT's merge
+                # being silently freed mid-flight this way (8/1440)
+                corner.remove(owner, a)
+            preparing.remove((a, corner))
+            owner.prep_ready.pop((a, corner), None)
+            # the tile's busy list was truncated; mark it so the event log
+            # (which recorded the full sampled prep span) stays truthful
+            self._record(a, self.t, self.t, "prep_trunc", -1)
+            owner.in_prep = False          # the C++ removeExecuting side effect
+            self._push_time(self.t)        # C++ inserts _globalTime per clear
+
+    # ---------------------------------------------------------------- Rz exec
+    def _decide_std(self, g):
+        """Frame-gated branch decision for a PUBLISHED standard
+        outcome (F2 fix, external review 2026-10-06). The criterion is
+        s xor parity(effective frame) == 0, with the effective frame
+        the realized subset of the gate's compile-time criterion (the
+        same pruning rule the gadget commitments use). If a realized
+        dependency is unresolved the decision PARKS -- nothing
+        advances, nothing relocates -- until its fold publishes."""
+        eff = ()
+        if g.gid in self.ann:
+            eff = tuple(l for l in self.ann[g.gid].crit
+                        if l in self.realized)
+        if any(l not in self.resolved for l in eff):
+            g.std_wait = "frame"
+            if g.std_since is None:
+                g.std_since = self.t
+            return
+        par = 0
+        for l in eff:
+            par ^= self.resolved[l]
+        good = (g.std_bit ^ par) == 0
+        self.frame_log.append((self.t, g.gid, "std", g.std_bit, par,
+                               good))
+        g.std_bit = None
+        g.std_wait = None
+        g.std_since = None
+        if good:
+            g.succeeded = True
+        else:
+            # theta already doubled at injection; a Clifford residual
+            # is EXECUTED as a real 2-cycle Clifford on the next
+            # injection (F5 fix: no auto-success -- the C++ marks any
+            # rotation whose doubled angle is Clifford as succeeded
+            # without sampling the outcome or billing the correction)
+            g.in_prep = True
+            g.corr_par = par
+        self._push_time(self.t)
+
+    def _execute_rz(self, g):
+        if g.start is None:
+            g.start = self.t
+        dq = self.data[g.qubit]
+        if g.std_wait == "frame":
+            # a published outcome parked on unresolved frame bits:
+            # retry the decision; bounded speculation as for gadgets
+            self._decide_std(g)
+            if g.std_wait == "frame":
+                self.stats["stall_steps"] += 1
+                if self.t - g.std_since >= STALL_RELEASE - EPS \
+                        and g.preparing:
+                    self.stats["spec_releases"] = \
+                        self.stats.get("spec_releases", 0) + 1
+                    self._clear_preparing(g, g.preparing)
+                return
+        if g.std_wait is not None:         # outcome still in flight
+            return
+        if dq.busy_until() > self.t + EPS:
+            return
+        if g.succeeded:
+            self.rz_frontier.discard((-dq.pending(), g.qubit))
+            self.in_frontier.discard(g.qubit)
+            self._clear_preparing(g, g.preparing)
+            dq.remove(g)
+            self.stats[g.name].append(self.t - g.start)
+            self._push_time(self.t)        # successor may start this instant
+            return
+        # ---- usable-winner, earliest-ready selection (F3/F4/F5 fixes,
+        # external review 2026-10-06). A candidate is USABLE iff its
+        # state is ready AND any corner is owned by this gate and
+        # idle; among usable pairs the earliest-finished preparation
+        # wins (ties on coordinates); losers are discarded only once
+        # a usable winner is about to inject. The C++ selects the
+        # last free primary ignoring the corner and clears the losers
+        # before validating it -- a documented deviation.
+        winner, best_key = None, None
+        for a, corner in g.preparing:
+            if a.busy_until() > self.t + EPS:
+                continue
+            if corner is not None and (corner.top() is not g
+                                       or corner.busy_until() > self.t + EPS):
+                continue
+            key = (g.prep_ready.get((a, corner), 0.0), a.row, a.col,
+                   -1 if corner is None else corner.row,
+                   -1 if corner is None else corner.col)
+            if best_key is None or key < best_key:
+                winner, best_key = (a, corner), key
+        if winner is None:
+            return
+        self._clear_preparing(g, g.preparing, keep=winner)
+        a, corner = winner
+        was_nc = g.non_clifford()          # classify BEFORE doubling (F5)
+        if corner is not None:
+            inj = RZ_L_INJECTION_TIME
+        else:
+            inj = RZ_ZZ_INJECTION_TIME if was_nc else CLIFFORD_TIME
+        end = self.t + inj
+        self._busy(dq, self.t, end, "inject", g.gid)
+        self._busy(a, self.t, end, "inject", g.gid)
+        if corner is not None:
+            self._busy(corner, self.t, end, "inject", g.gid)
+        if not was_nc and g.corr_par is not None:
+            self.clifford_ops.append(
+                (self.t, end, g.gid, "corr", (dq.row, dq.col),
+                 -g.theta if g.corr_par else g.theta))
+        g.theta = math.fmod(2 * g.theta, 2 * math.pi)
+        if was_nc:
+            # measurement completion model: the outcome is drawn and
+            # published when the injection ENDS, and the branch is
+            # decided by the frame tracker (F2/F3)
+            g.std_wait = "fly"
+            g.std_since = None
+            self._schedule_meas(end, g, "std")
+        else:
+            # Clifford execution is deterministic: no outcome exists
+            # (this is also how a Clifford RESIDUAL is executed after
+            # a failed dyadic injection -- billed, never skipped)
+            g.succeeded = True
+        a.remove(g)
+        a.set_free_after(end)
+        if corner is not None:
+            corner.remove(g, a)
+            corner.set_free_after(end)
+        g.preparing.remove((a, corner))
+        g.prep_ready.pop((a, corner), None)
+        g.in_prep = True
+        self.free_info[g.qubit] = self.t
+        self._push_time(end)
+
+    # ----------------------------------------------------- parallel: relocate
+    def _free_lane(self, tile):
+        return (tile.kind == "anc" and tile.top() is None
+                and tile.busy_until() <= self.t + EPS
+                and tile not in self.active_hosts)
+
+    # -------------------------------------------------- hybrid (user design)
+    # Hosts live ONLY on reserved slot tiles; idle slots are ordinary
+    # ROUTING fabric (parity with dedicated, 2026-10-06) but never
+    # prep/injection sites. Assignment is at ARRIVAL ONLY, like
+    # dedicated; when the rotations ready at this instant outnumber
+    # the idle slots, the slots go to the highest WEIGHTED COHEIGHTS
+    # (RESCQ billing weights on the compile-time wire DAG) instead of
+    # FCFS. No reservations, no prefetch (removed 2026-10-06 -- they
+    # idled slots against ready arrivals).
+    @staticmethod
+    def _gate_weight(g):
+        """RESCQ billing as coheight/arrival weights (user choice)."""
+        if isinstance(g, Cnot):
+            return 2.0
+        if g.name == "Hadamard" or not g.non_clifford():
+            return 2.0
+        return 4.0
+
+    def _hybrid_pick(self, dq, g):
+        """Returns (host, corridor) or (None, []). Arrival-time
+        assignment (user redesign 2026-10-06): like 'dedicated', a
+        host is granted only when the rotation sits at its wire front
+        and a reachable slot is idle NOW; when the ready rotations
+        outnumber the idle slots, the slots go to the highest weighted
+        coheights among them. BFS runs over the free fabric including
+        idle slots (routing parity with dedicated). Hosts are SLOTS
+        ONLY: the lane tier was removed on user decision 2026-10-06
+        after a 3420-run ablation attributed the hybrid-vs-dedicated
+        gap mostly to heavy-tailed congestion episodes around lane
+        hosts."""
+        r, c = dq.row, dq.col
+        zn = ([(r - 1, c), (r + 1, c)] if dq.rotated
+              else [(r, c - 1), (r, c + 1)])
+        prev, depth, frontier = {}, {}, []
+        for rc in zn:
+            a = self._anc(*rc)
+            if a is not None and self._free_lane(a):
+                prev[(a.row, a.col)] = None
+                depth[(a.row, a.col)] = 0
+                frontier.append(a)
+        if not frontier:
+            return None, []
+        while frontier:
+            nxt = []
+            for a in frontier:
+                for rc in ((a.row, a.col + 1), (a.row + 1, a.col),
+                           (a.row - 1, a.col), (a.row, a.col - 1)):
+                    b = self._anc(*rc)
+                    if b is None or (b.row, b.col) in prev \
+                            or not self._free_lane(b):
+                        continue
+                    prev[(b.row, b.col)] = (a.row, a.col)
+                    depth[(b.row, b.col)] = depth[(a.row, a.col)] + 1
+                    nxt.append(b)
+            frontier = nxt
+
+        def corridor_to(coord):
+            out, rc = [], coord
+            while rc is not None:
+                out.append(self.tiles[rc])
+                rc = prev[rc]
+            out.reverse()
+            return out
+
+        def slot_gate(slot):
+            best = None
+            for rc in ((slot.row, slot.col + 1), (slot.row + 1, slot.col),
+                       (slot.row - 1, slot.col), (slot.row, slot.col - 1)):
+                if rc in prev and (best is None or depth[rc] < depth[best]):
+                    best = rc
+            return best
+
+        def free_axis(sl):
+            gate = slot_gate(sl)
+            if gate is None:
+                return None
+            return gate[1] == sl.col       # entry above/below -> vertical
+
+        def slot_ok(slot, z_vertical):
+            return (slot not in self.active_hosts and slot.top() is None
+                    and slot.busy_until() <= self.t + EPS
+                    and self._host_candidates(slot, z_vertical))
+
+        free_slots = [sl for sl in self.slot_tiles
+                      if free_axis(sl) is not None
+                      and slot_ok(sl, free_axis(sl))]
+        # deterministic tie-break: set iteration order depends on
+        # object addresses (= process heap history), which made equal-
+        # depth picks irreproducible across processes
+        free_slots.sort(key=lambda sl: (sl.row, sl.col))
+        A = len(free_slots)
+        if A == 0:
+            return None, []
+        # scarcity arbitration (replaces dedicated's FCFS): the ready
+        # general rotations contending AT THIS INSTANT, ranked by
+        # compile-time weighted coheight; ties on gid (circuit order)
+        ready = []
+        for _, qid in self.rz_frontier:
+            o = self.data[qid].top()
+            if (isinstance(o, Rz) and o.name == "Rz"
+                    and o.non_clifford() and o.gid in self.ann
+                    and not o.succeeded
+                    and self.data[qid].busy_until() <= self.t + EPS):
+                ready.append((-self.cohei[o.gid], o.gid))
+        ready.sort()
+        if ready and g.gid not in {gid for _, gid in ready[:A]}:
+            return None, []
+        slot = min(free_slots,
+                   key=lambda sl: depth[slot_gate(sl)])
+        return slot, corridor_to(slot_gate(slot))
+
+    def _try_relocate(self, g):
+        if not isinstance(g, Rz) or g.name != "Rz":
+            return False
+        # F1 fix (external review 2026-10-06): a COMPLETED rotation must
+        # never relocate -- the old path could open a gadget for a
+        # rotation whose standard injection had already succeeded,
+        # applying a second, unwanted rotation. A rotation whose
+        # standard outcome is in flight or frame-parked is equally
+        # untouchable until decided.
+        if g.succeeded or g.std_wait is not None:
+            return False
+        if not g.non_clifford() or g.gid not in self.ann:
+            return False
+        if self.host_cap is not None and len(self.active_hosts) >= self.host_cap:
+            return False
+        dq = self.data[g.qubit]
+        if dq.busy_until() > self.t + EPS:
+            return False
+        host, open_path = self._hybrid_pick(dq, g)
+        if host is None:
+            return False
+        # ---- commit the relocation ---------------------------------------
+        ann = self.ann[g.gid]
+        gad = HostGadget(g.gid, g, host, g.theta, ann.label,
+                         frozenset(ann.crit), ann.kind)
+        gad.start = g.start if g.start is not None else self.t
+        # the Z axis is fixed by the opening attachment: the boundary
+        # facing the corridor (or the data patch, if adjacent) is Z --
+        # a free choice at patch creation, binding ever after
+        entry = open_path[-1] if open_path else dq
+        gad.z_vertical = (entry.col == host.col)
+        # m0 is NOT sampled here: the opening ZZ outcome is drawn and
+        # published when the 1-cycle merge COMPLETES (measurement
+        # completion model)
+        self._schedule_meas(self.t + OPEN_TIME, gad, "open")
+        gad.phase = "open"
+        gad.opened_at = self.t + OPEN_TIME
+        host.push(gad)
+        self.active_hosts.add(host)
+        self.realized.add(ann.label)
+        self._busy(dq, self.t, self.t + OPEN_TIME, "open", g.gid)
+        self._busy(host, self.t, self.t + OPEN_TIME, "open", g.gid)
+        for tl in open_path:               # routed ZZ: the merge corridor
+            self._busy(tl, self.t, self.t + OPEN_TIME, "open", g.gid)
+        if open_path:
+            self.stats["open_corridor"] = \
+                self.stats.get("open_corridor", 0) + len(open_path)
+        self.stats["open"].append(OPEN_TIME)
+        self.stats["relocations"] += 1
+        # pop from the data queue: successors flow
+        self._clear_preparing(g, g.preparing)
+        self.rz_frontier.discard((-dq.pending(), g.qubit))
+        self.in_frontier.discard(g.qubit)
+        dq.remove(g)
+        self.free_info[g.qubit] = self.t
+        self.gadgets.append(gad)
+        self._push_time(self.t + OPEN_TIME)
+        return True
+
+    # ------------------------------------------------- parallel: host ladders
+    def _schedule_meas(self, end, gad, kind):
+        self._meas_seq += 1
+        heapq.heappush(self.meas_queue,
+                       (end, gad.gid, self._meas_seq, kind, gad))
+
+    def _publish_measurement(self, end, gid, kind, gad):
+        """Measurement completion model (user protocol 2026-10-06):
+        outcomes are sampled HERE, at the end of their measurement
+        interval -- they do not exist in program state before. Draw
+        order is deterministic: the queue orders by (end, gid,
+        insertion); within a rung, s' is drawn before x'. Every
+        publication is appended to meas_record (part of the output)."""
+        if kind == "open":
+            gad.m0 = self._coin()
+            self.meas_record.append((end, gid, "m0", gad.m0))
+            self.frame_log.append((end, gid, "open", gad.m0, -1, True))
+        elif kind == "rung":
+            sp = self._coin()                # joint ZZ merge outcome s'
+            xp = self._coin()                # resource MX outcome x'
+            gad.bit = sp
+            gad.xpar ^= xp
+            self.meas_record.append((end, gid, "rung", sp, xp))
+        elif kind == "std":                  # standard injection outcome
+            s2 = self._coin()
+            gad.std_bit = s2
+            self.meas_record.append((end, gid, "std", s2))
+            self._decide_std(gad)
+        else:                                # fold MX
+            m = self._coin()
+            label_bit = m ^ gad.xpar         # M = m xor (xor of x'_k)
+            self.resolved[gad.label] = label_bit
+            self.meas_record.append((end, gid, "fold", m, label_bit))
+            self.frame_log.append((end, gid, "foldback", label_bit,
+                                   -1, True))
+
+    def _crit_known(self, gad):
+        eff = {m for m in gad.crit if m in self.realized}
+        return all(m in self.resolved for m in eff), eff
+
+    def _crit_parity(self, eff):
+        return sum(self.resolved[m] for m in eff) & 1
+
+    def _process_gadget(self, gad):
+        host = gad.host
+        if gad.phase == "open":
+            if host.busy_until() > self.t + EPS:
+                return
+            gad.phase = "ladder"
+        if gad.phase == "ladder":
+            # 1. commitment of a pending bit (frame-gated)
+            if gad.bit is not None:
+                known, eff = self._crit_known(gad)
+                if not known:
+                    gad.stall_steps += 1
+                    self.stats["stall_steps"] += 1
+                    if gad.stall_steps == 2000:
+                        self.stats["starved_flags"] += 1
+                    if gad.stall_since is None:
+                        gad.stall_since = self.t
+                    # RESCQ speculation rule (user decision): the angle
+                    # doubled at injection, so preparation for the
+                    # POTENTIAL correction races through the stall; a
+                    # benign commitment discards the copies instantly.
+                    # BOUNDED (liveness deviation): a stall older than
+                    # STALL_RELEASE drops its speculative lane claims --
+                    # holding them indefinitely closes a circular wait
+                    # (spec prep blocks a CNOT path, the camped CNOT
+                    # claims another host's only prep site, that host's
+                    # fold is this stall's missing frame bit). Claims
+                    # re-arm the moment the commitment resolves.
+                    if self.t - gad.stall_since >= STALL_RELEASE - EPS:
+                        if gad.preparing:
+                            self.stats["spec_releases"] = \
+                                self.stats.get("spec_releases", 0) + 1
+                            self._clear_preparing(gad, gad.preparing)
+                    elif is_non_clifford(gad.theta):
+                        # orientation bug (caught by S7, 2026-10-06):
+                        # omitting the axis here defaulted to vertical
+                        # and let a stall re-arm claim X-side sites as
+                        # 1-cycle ZZ rungs
+                        self._process_prep(gad.host, gad, gad.theta, True,
+                                           gad.opened_at, gad.preparing,
+                                           gad.z_vertical)
+                    return
+                gad.stall_since = None
+                gad.fpar = self._crit_parity(eff)
+                good = (gad.bit ^ gad.m0 ^ gad.fpar) == 0
+                self.frame_log.append((self.t, gad.gid, "rung", gad.bit,
+                                       gad.fpar, True))
+                gad.bit = None
+                self._push_time(self.t)    # commitment cascades this instant
+                if good:
+                    self._clear_preparing(gad, gad.preparing)
+                    gad.phase = "fold"
+                else:
+                    gad.rung += 1          # theta already doubled at inject
+                    gad.in_prep = True     # re-arm after a stall-release
+                    if gad.kind == "tlike":
+                        # repair is an on-host Clifford (S or SDG by the
+                        # tail's signed angle, timing-identical): 2-cycle
+                        # tail, then fold
+                        self._clear_preparing(gad, gad.preparing)
+                        gad.phase = "tail"
+            # 2. ladder work
+            if gad.phase == "ladder":
+                if not is_non_clifford(gad.theta) and gad.bit is None \
+                        and gad.rung > 1:
+                    # Clifford-theta ladder end. Under completion
+                    # sampling, bit None also holds WHILE a rung's
+                    # outcome is pending (host busy to the rung's
+                    # end); taking the tail then would orphan the
+                    # published bit from the frame log (caught by R6,
+                    # 2026-10-06). The branch choice is published-bit
+                    # bookkeeping: wait for the in-flight rung, let
+                    # its commitment run, THEN tail/fold -- the
+                    # schedule is unchanged (tail could not have
+                    # started before the rung's end anyway).
+                    if host.busy_until() <= self.t + EPS:
+                        self._clear_preparing(gad, gad.preparing)
+                        gad.phase = "tail"
+                else:
+                    self._process_prep(host, gad, gad.theta, True,
+                                       gad.opened_at, gad.preparing,
+                                       gad.z_vertical)
+                    if gad.bit is None and gad.in_prep \
+                            and not gad.preparing:
+                        gad.stall_steps += 1          # prep starvation
+                        if gad.stall_steps == 2000:
+                            self.stats["starved_flags"] += 1
+                    self._inject_rung(gad)
+        if gad.phase == "tail":
+            if host.busy_until() > self.t + EPS:
+                return
+            # the tail is a 2-cycle Clifford: like the data-anchored
+            # enumeration's Clifford case, EITHER boundary's direct
+            # neighbour works (the 2 cycles cover the bend), so it is
+            # not restricted to the Z axis
+            cands = [(a, None) for rc in
+                     ((host.row, host.col + 1), (host.row + 1, host.col),
+                      (host.row - 1, host.col), (host.row, host.col - 1))
+                     if (a := self._anc(*rc)) is not None
+                     and not (self.host_strategy == "old_hybrid"
+                              and a in self.slot_tiles)
+                     and a.top() is None
+                     and a.busy_until() <= self.t + EPS]
+            if not cands:
+                gad.stall_steps += 1
+                self.stats["stall_steps"] += 1
+                return
+            a, _ = cands[0]
+            end = self.t + CLIFFORD_TIME
+            a.push(gad)
+            self._busy(host, self.t, end, "tail", gad.gid)
+            self._busy(a, self.t, end, "tail", gad.gid)
+            self.clifford_ops.append(
+                (self.t, end, gad.gid, "tail", (host.row, host.col),
+                 -gad.theta if gad.m0 ^ gad.fpar else gad.theta))
+            a.remove(gad)
+            a.set_free_after(end)
+            gad.phase = "fold"
+            gad.opened_at = end            # fold not before tail ends
+            self._push_time(end)
+            return
+        if gad.phase == "fold":
+            if host.busy_until() > self.t + EPS:
+                return
+            end = self.t + MX_TIME
+            self._busy(host, self.t, end, "mx", gad.gid)
+            # the fold outcome m -- and with it the label M = m xor
+            # xpar -- is drawn and published when the MX COMPLETES
+            self._schedule_meas(end, gad, "fold")
+            self.stats["MX"].append(MX_TIME)
+            gad.phase = "done"
+            host.remove(gad)
+            # the patch is occupied until the fold MX completes: release
+            # the bus-usage slot at END, not at MX start (a cap=1 handoff
+            # must never overlap tenancies -- test_host_strategies S4c)
+            heapq.heappush(self._host_release, (end, id(host), host))
+            self.stats["Rz"].append(end - gad.start)
+            self._push_time(end)
+
+    def _inject_rung(self, gad):
+        host = gad.host
+        if host.busy_until() > self.t + EPS or gad.bit is not None:
+            return
+        # a pair is a WINNER only if it is fully usable NOW: the state
+        # ready AND, for an L pair, the corner owned by this gadget and
+        # idle. Clearing the losers before validating the winner (an
+        # earlier version did) froze the gadget: in_prep dropped with
+        # one corner-blocked pair left, and two gadgets corner-blocking
+        # each other deadlocked (2026-10-06, caught by F6 after the
+        # orientation fix made corners claim-while-busy).
+        # among USABLE pairs the EARLIEST-FINISHED preparation wins,
+        # ties broken on coordinates (F4 fix, 2026-10-06: the previous
+        # loop kept the last usable entry in claim order, which also
+        # preferred 2-cycle L pairs over simultaneously ready 1-cycle
+        # ZZ copies; the C++ shares the last-wins behaviour -- this is
+        # a documented deviation)
+        winner, best_key = None, None
+        for a, corner in gad.preparing:
+            if a.busy_until() <= self.t + EPS \
+                    and (corner is None
+                         or (corner.top() is gad
+                             and corner.busy_until() <= self.t + EPS)):
+                key = (gad.prep_ready.get((a, corner), 0.0),
+                       a.row, a.col,
+                       -1 if corner is None else corner.row,
+                       -1 if corner is None else corner.col)
+                if best_key is None or key < best_key:
+                    winner, best_key = (a, corner), key
+        if winner is None:
+            return
+        self._clear_preparing(gad, gad.preparing, keep=winner)
+        a, corner = winner
+        inj = RZ_L_INJECTION_TIME if corner is not None else RZ_ZZ_INJECTION_TIME
+        end = self.t + inj
+        self._busy(host, self.t, end, "rung", gad.gid)
+        self._busy(a, self.t, end, "rung", gad.gid)
+        if corner is not None:
+            self._busy(corner, self.t, end, "rung", gad.gid)
+        gad.theta = math.fmod(2 * gad.theta, 2 * math.pi)
+        # the joint ZZ outcome s' and the resource MX x' are drawn and
+        # published together when the injection interval COMPLETES
+        self._schedule_meas(end, gad, "rung")
+        a.remove(gad)
+        a.set_free_after(end)
+        if corner is not None:
+            corner.remove(gad, a)
+            corner.set_free_after(end)
+        gad.preparing.remove((a, corner))
+        gad.prep_ready.pop((a, corner), None)
+        gad.in_prep = True                 # setSucceeded re-arms preparation
+        gad.opened_at = self.t             # info time for speculative prep
+        self._push_time(end)
+
+    # ------------------------------------------------------------------ step
+    def _done(self):
+        if self.rz_frontier or self.cx_frontier:
+            return False
+        for q, tile in self.data.items():
+            if tile.top() is not None or tile.busy_until() > self.t + EPS:
+                return False
+        if self.meas_queue:
+            return False
+        for gad in self.gadgets:
+            if gad.phase != "done":
+                return False
+        for tile in self.tiles.values():
+            if tile.busy_until() > self.t + EPS:
+                return False
+        return True
+
+    def step(self):
+        if self._done():
+            return True
+        if not self._heap:
+            raise RuntimeError(f"event starvation at t={self.t}")
+        self.t = heapq.heappop(self._heap)
+        self._in_heap.discard(self.t)
+        while self._host_release and self._host_release[0][0] <= self.t + EPS:
+            self.active_hosts.discard(heapq.heappop(self._host_release)[2])
+        while self.meas_queue and self.meas_queue[0][0] <= self.t + EPS:
+            end, gid, _, kind, gad = heapq.heappop(self.meas_queue)
+            self._publish_measurement(end, gid, kind, gad)
+        if math.fmod(self.t, self.mst_freq) == 0:
+            self._compute_mst(self.t)
+
+        for gad in self.gadgets:
+            if gad.phase != "done":
+                self._process_gadget(gad)
+
+        for q, tile in self.data.items():
+            if q in self.in_frontier:
+                continue
+            g = tile.top()
+            if g is None:
+                continue
+            if isinstance(g, Rz):
+                if tile.busy_until() > self.t + EPS:
+                    continue
+                self.rz_frontier.add((-tile.pending(), q))
+                self.in_frontier.add(q)
+            else:
+                c, t2 = self.data[g.control], self.data[g.target]
+                if c.busy_until() > self.t + EPS or t2.busy_until() > self.t + EPS:
+                    continue
+                if c.top() is not g or t2.top() is not g:
+                    continue
+                self.cx_frontier.add((-c.pending(), g.control))
+                self.in_frontier.add(g.control)
+                self.in_frontier.add(g.target)
+
+        for _, qid in sorted(self.cx_frontier):
+            g = self.data[qid].top()
+            if isinstance(g, Cnot):
+                self._execute_cnot(g)
+        for _, qid in sorted(self.rz_frontier):
+            g = self.data[qid].top()
+            if not isinstance(g, Rz):
+                continue
+            if self._try_relocate(g):
+                continue
+            self._process_prep(self.data[qid], g, g.theta, g.non_clifford(),
+                               self.free_info[qid], g.preparing)
+            self._execute_rz(g)
+        return False
+
+    def run(self, max_steps=2_000_000, max_cycles=50_000.0):
+        for _ in range(max_steps):
+            if self.step():
+                return self.t
+            if self.t > max_cycles:
+                alive = [g.gid for g in self.gadgets if g.phase != "done"]
+                raise RuntimeError(
+                    f"runaway at t={self.t}: gadgets alive {alive[:6]}, "
+                    f"starved_flags={self.stats['starved_flags']}")
+        raise RuntimeError(f"step-count runaway at t={self.t}")
+
+
+def simulate(num_qubits, gates, seed=0, d=3, p=1e-3, host_cap=None,
+             record_events=False, host_strategy="old_hybrid", extra_slots=0):
+    eng = Engine(num_qubits, gates, d=d, p=p, seed=seed,
+                 host_cap=host_cap, record_events=record_events,
+                 host_strategy=host_strategy, extra_slots=extra_slots)
+    cycles = eng.run()
+    return eng, cycles

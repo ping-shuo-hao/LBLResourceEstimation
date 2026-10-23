@@ -1,0 +1,507 @@
+{
+  "d": 13,
+  "p": 0.001,
+  "seeds": 30,
+  "oracle": {
+    "QAOAFermionicSwapProxy_15": 388.6461,
+    "HamiltonianSimulation_25": 151.0541,
+    "QAOAVanillaProxy_15": 430.7155,
+    "HamiltonianSimulation_75": 450.9156,
+    "VQEProxy_13": 68.03077,
+    "HamiltonianSimulation_50": 301.054
+  },
+  "circuits": {
+    "gates_HamiltonianSimulation_25": {
+      "baseline_mean": 151.28974358974358,
+      "baseline_sem": 0.17881711479385862,
+      "dedicated": {
+        "0": {
+          "mean": 151.28974358974358,
+          "sem": 0.17881711479385862,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 151.01538461538462,
+          "sem": 0.17758496878549002,
+          "relocations": 4.2,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 151.16923076923075,
+          "sem": 0.13948925987942645,
+          "relocations": 10,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 151.01538461538462,
+          "sem": 0.17758496878549002,
+          "relocations": 4.2,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 151.01538461538462,
+          "sem": 0.17758496878549002,
+          "relocations": 4.2,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 151.24615384615385,
+          "sem": 0.20178756347027813,
+          "relocations": 9.4,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 151.56666666666666,
+          "sem": 0.24234125582131297,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 151.62820512820514,
+          "sem": 0.27749923689142475,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 151.56666666666666,
+          "sem": 0.24234125582131297,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 151.56666666666666,
+          "sem": 0.24234125582131297,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 151.62820512820514,
+          "sem": 0.27749923689142475,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "1",
+        "mean": 151.01538461538462
+      }
+    },
+    "gates_HamiltonianSimulation_50": {
+      "baseline_mean": 301.0897435897436,
+      "baseline_sem": 0.1442206991277773,
+      "dedicated": {
+        "0": {
+          "mean": 301.46153846153845,
+          "sem": 0.21915979119984696,
+          "relocations": 6.066666666666666,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 301.46153846153845,
+          "sem": 0.21915979119984696,
+          "relocations": 6.066666666666666,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 300.2153846153846,
+          "sem": 0.15408469570439726,
+          "relocations": 18,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 301.46153846153845,
+          "sem": 0.21915979119984696,
+          "relocations": 6.066666666666666,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 301.46153846153845,
+          "sem": 0.21915979119984696,
+          "relocations": 6.066666666666666,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 300.2153846153846,
+          "sem": 0.15408469570439726,
+          "relocations": 12.933333333333334,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 301.2282051282051,
+          "sem": 0.1668868843703429,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 301.45897435897433,
+          "sem": 0.2248120976888713,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 301.2282051282051,
+          "sem": 0.1668868843703429,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 301.2282051282051,
+          "sem": 0.1668868843703429,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 301.45897435897433,
+          "sem": 0.2248120976888713,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "16",
+        "mean": 300.2153846153846
+      }
+    },
+    "gates_HamiltonianSimulation_75": {
+      "baseline_mean": 451.5820512820513,
+      "baseline_sem": 0.32272481619718063,
+      "dedicated": {
+        "0": {
+          "mean": 450.1076923076923,
+          "sem": 0.2011190890543327,
+          "relocations": 6.033333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 450.1076923076923,
+          "sem": 0.2011190890543327,
+          "relocations": 6.033333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 451.4307692307692,
+          "sem": 0.14902252417568246,
+          "relocations": 21.633333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 450.1076923076923,
+          "sem": 0.2011190890543327,
+          "relocations": 6.033333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 450.1076923076923,
+          "sem": 0.2011190890543327,
+          "relocations": 6.033333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 451.2,
+          "sem": 0.13387633429058762,
+          "relocations": 13.7,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 451.45897435897433,
+          "sem": 0.19590736523597588,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "16": {
+          "mean": 451.33589743589744,
+          "sem": 0.22158203144271255,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 451.45897435897433,
+          "sem": 0.19590736523597588,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 451.45897435897433,
+          "sem": 0.19590736523597588,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 451.19743589743587,
+          "sem": 0.1393079216913197,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "0",
+        "mean": 450.1076923076923
+      }
+    },
+    "gates_QAOAFermionicSwapProxy_15": {
+      "baseline_mean": 346.40256410256393,
+      "baseline_sem": 2.3073111484022926,
+      "dedicated": {
+        "0": {
+          "mean": 343.03076923076907,
+          "sem": 7.4567611202274104,
+          "relocations": 38,
+          "reroutes": 0.1,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 343.03076923076907,
+          "sem": 7.4567611202274104,
+          "relocations": 38,
+          "reroutes": 0.1,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 345.78205128205116,
+          "sem": 6.111779387985273,
+          "relocations": 86.36666666666666,
+          "reroutes": 0.1,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 345.78205128205116,
+          "sem": 6.111779387985273,
+          "relocations": 86.36666666666666,
+          "reroutes": 0.1,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 310.7230769230768,
+          "sem": 2.818822578507362,
+          "relocations": 98.83333333333333,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 342.38974358974343,
+          "sem": 1.9570228821583426,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 341.2564102564101,
+          "sem": 2.446787514289867,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 341.2564102564101,
+          "sem": 2.446787514289867,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 313.7641025641024,
+          "sem": 2.4980545605619744,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "8",
+        "mean": 310.7230769230768
+      }
+    },
+    "gates_QAOAVanillaProxy_15": {
+      "baseline_mean": 412.407692307692,
+      "baseline_sem": 2.486451487247569,
+      "dedicated": {
+        "0": {
+          "mean": 385.36666666666645,
+          "sem": 2.0767222725514354,
+          "relocations": 47.7,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 385.36666666666645,
+          "sem": 2.0767222725514354,
+          "relocations": 47.7,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 337.01794871794857,
+          "sem": 1.4614439139846622,
+          "relocations": 109.2,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 337.01794871794857,
+          "sem": 1.4614439139846622,
+          "relocations": 109.2,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 316.2846153846153,
+          "sem": 1.1743891864422085,
+          "relocations": 113.6,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 411.5205128205125,
+          "sem": 2.9111107000890377,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 415.64102564102535,
+          "sem": 2.9268934397333237,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 415.64102564102535,
+          "sem": 2.9268934397333237,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 370.3538461538459,
+          "sem": 2.517834367074287,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "8",
+        "mean": 316.2846153846153
+      }
+    },
+    "gates_VQEProxy_13": {
+      "baseline_mean": 68.43076923076922,
+      "baseline_sem": 1.5215766619942332,
+      "dedicated": {
+        "0": {
+          "mean": 62.50256410256408,
+          "sem": 0.9449640167244163,
+          "relocations": 20.033333333333335,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "1": {
+          "mean": 62.50256410256408,
+          "sem": 0.9449640167244163,
+          "relocations": 20.033333333333335,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 62.50256410256408,
+          "sem": 0.9449640167244163,
+          "relocations": 20.033333333333335,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 61.835897435897415,
+          "sem": 0.8748430613591256,
+          "relocations": 34.166666666666664,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 55.42051282051281,
+          "sem": 0.6804439154714109,
+          "relocations": 42.6,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "control": {
+        "1": {
+          "mean": 65.89487179487178,
+          "sem": 1.6516640276306587,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "2": {
+          "mean": 65.89487179487178,
+          "sem": 1.6516640276306587,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "4": {
+          "mean": 65.15897435897435,
+          "sem": 1.4354454890621033,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        },
+        "8": {
+          "mean": 61.25641025641024,
+          "sem": 1.3226806992781175,
+          "relocations": 0,
+          "reroutes": 0,
+          "spec_releases": 0
+        }
+      },
+      "best_dedicated": {
+        "knob": "8",
+        "mean": 55.42051282051281
+      }
+    }
+  }
+}

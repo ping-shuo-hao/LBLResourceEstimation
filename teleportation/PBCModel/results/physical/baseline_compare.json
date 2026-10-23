@@ -1,0 +1,86 @@
+{
+  "HamiltonianSimulation_25|3": {
+    "cpp": 155.14443333333332,
+    "cpp_sem": 0.190235967708427,
+    "pristine": 154.0111,
+    "pristine_sem": 0.05645863809986873,
+    "cpp_vs_pristine_pct": 0.7358776953955434
+  },
+  "HamiltonianSimulation_50|3": {
+    "cpp": 305.1333333333333,
+    "cpp_sem": 0.17768196651898482,
+    "pristine": 303.9,
+    "pristine_sem": 0.055708601453115555,
+    "cpp_vs_pristine_pct": 0.40583525282439903
+  },
+  "HamiltonianSimulation_75|3": {
+    "cpp": 455.06666666666666,
+    "cpp_sem": 0.1852822223412403,
+    "pristine": 453.8333333333333,
+    "pristine_sem": 0.06920456654478331,
+    "cpp_vs_pristine_pct": 0.2717590892398124
+  },
+  "QAOAFermionicSwapProxy_15|3": {
+    "cpp": 433.23883333333333,
+    "cpp_sem": 3.0382205553119923,
+    "pristine": 433.283275,
+    "pristine_sem": 3.010477591047592,
+    "cpp_vs_pristine_pct": -0.010256954106218652
+  },
+  "QAOAVanillaProxy_15|3": {
+    "cpp": 507.18603333333334,
+    "cpp_sem": 3.026109237225683,
+    "pristine": 507.40269166666667,
+    "pristine_sem": 3.0991688371684973,
+    "cpp_vs_pristine_pct": -0.0426994844315212
+  },
+  "VQEProxy_13|3": {
+    "cpp": 82.54999666666667,
+    "cpp_sem": 1.1419421733198722,
+    "pristine": 82.463885,
+    "pristine_sem": 1.1437238584893967,
+    "cpp_vs_pristine_pct": 0.1044234899515921
+  },
+  "HamiltonianSimulation_25|13": {
+    "cpp": 152.51556666666667,
+    "cpp_sem": 0.1490893482271262,
+    "pristine": 151.00786666666667,
+    "pristine_sem": 0.13282369035795774,
+    "cpp_vs_pristine_pct": 0.9984248061248905
+  },
+  "HamiltonianSimulation_50|13": {
+    "cpp": 301.972675,
+    "cpp_sem": 0.17657918803751657,
+    "pristine": 301.04116666666664,
+    "pristine_sem": 0.08816315965473683,
+    "cpp_vs_pristine_pct": 0.30942888763275694
+  },
+  "HamiltonianSimulation_75|13": {
+    "cpp": 452.0310333333333,
+    "cpp_sem": 0.22228928797378594,
+    "pristine": 450.9719666666667,
+    "pristine_sem": 0.1154714721531952,
+    "cpp_vs_pristine_pct": 0.234840909179936
+  },
+  "QAOAFermionicSwapProxy_15|13": {
+    "cpp": 400.92305,
+    "cpp_sem": 2.057094634911763,
+    "pristine": 400.1365166666667,
+    "pristine_sem": 1.917201470337425,
+    "cpp_vs_pristine_pct": 0.19656624691130511
+  },
+  "QAOAVanillaProxy_15|13": {
+    "cpp": 435.71666666666664,
+    "cpp_sem": 2.886079006805757,
+    "pristine": 435.33204166666667,
+    "pristine_sem": 3.04058530379714,
+    "cpp_vs_pristine_pct": 0.08835209981958515
+  },
+  "VQEProxy_13|13": {
+    "cpp": 68.07435333333333,
+    "cpp_sem": 1.180877834871339,
+    "pristine": 67.9801225,
+    "pristine_sem": 1.1765793958513306,
+    "cpp_vs_pristine_pct": 0.13861527438898258
+  }
+}

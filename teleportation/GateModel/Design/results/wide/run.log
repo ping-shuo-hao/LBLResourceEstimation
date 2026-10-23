@@ -1,0 +1,15 @@
+=== resume Thu Oct 22 22:13:30 EDT 2026
+seed ratios k_min/n: qft=8.76, swap_test=1.24, knn=1.24, adder=1.10, ising=42.46
+  ising_n34: already finished, kept
+  knn_n41: already finished, kept
+  swap_test_n41: already finished, kept
+  ising_n66: already finished, kept
+  knn_n67: already finished, kept
+  adder_n28: already finished, kept
+  adder_n64: already finished, kept
+  swap_test_n83: already finished, kept
+  qft_n29: already finished, kept
+sh: line 1:  3593 Terminated: 15          .venv/bin/python teleportation/GateModel/Design/hybrid_bound_wide.py --workers 3
+gm exit 143
+/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/multiprocessing/resource_tracker.py:475: UserWarning: resource_tracker: There appear to be 6 leaked semaphore objects to clean up at shutdown: {'/mp-i8kna7sh', '/mp-0r8zk5o6', '/mp-_i3k94m8', '/mp-qc1c6kx2', '/mp-xc8yur0s', '/mp-sfewkio9'}
+  warnings.warn(

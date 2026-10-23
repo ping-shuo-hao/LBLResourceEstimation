@@ -1,0 +1,53 @@
+set,circuit,qubits,baseline,pristine,hybrid_best,best_extra_ancilla,best_slot_tiles,improvement_pct,settings_tried,stop
+mqt,modular_adder_4,4,80.73,73.12,55.04,32,32,31.8,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+mqt,qpeexact_4,4,46.00,39.34,26.54,4,5,42.3,0 1 4 8 16 32,3 settings without a reduction
+mqt,vqe_su2_4,4,130.32,130.32,83.49,32,32,35.9,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+mqt,qft_5,5,109.47,104.11,57.21,16,20,47.7,0 2 8 16 32 64 128,3 settings without a reduction
+mqt,draper_qft_adder_6,6,131.21,119.17,72.30,4,6,44.9,0 1 4 8 16 32,3 settings without a reduction
+mqt,qaoa_6,6,141.94,142.07,84.20,8,10,40.7,0 1 4 8 16 32 64,3 settings without a reduction
+mqt,qpeexact_6,6,138.37,128.19,71.46,8,10,48.4,0 1 4 8 16 32 64,3 settings without a reduction
+mqt,qft_8,8,232.65,228.66,109.34,32,34,53.0,0 2 8 16 32 64 128 256,3 settings without a reduction
+mqt,vqe_su2_8,8,150.38,150.34,94.05,128,136,37.5,0 2 8 16 32 64 128 256 512,safety limit (64 x qubits) reached
+mqt,vqe_two_local_8,8,201.88,202.06,182.94,16,17,9.4,0 2 8 16 32 64 128,3 settings without a reduction
+mqt,full_adder_10,10,301.61,266.03,167.64,16,20,44.4,0 4 8 16 32 64 128,3 settings without a reduction
+mqt,qft_10,10,326.83,317.68,158.37,32,32,51.5,0 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,adder_n10,10,301.63,266.09,167.64,16,20,44.4,0 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,adder_n4,4,34.77,32.35,20.03,32,32,42.4,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,basis_change_n3,3,277.35,277.35,217.49,16,17,21.6,0 2 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,basis_test_n4,4,191.33,177.64,115.65,32,32,39.6,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,basis_trotter_n4,4,5285.59,5192.96,4320.78,64,68,18.3,0 1 4 8 16 32 64 128 256,safety limit (64 x qubits) reached
+qasmbench,bell_n4,4,132.52,129.96,122.00,1,2,7.9,0 1 4 8 16,3 settings without a reduction
+qasmbench,bigadder_n18,18,471.06,413.72,273.64,64,72,41.9,0 4 8 16 32 64 128 256 512,3 settings without a reduction
+qasmbench,dnn_n16,16,2112.10,2102.31,2125.88,1,4,-0.7,0 1 8 16 32,3 settings without a reduction
+qasmbench,dnn_n8,8,2097.06,2088.52,1787.04,128,136,14.8,0 2 8 16 32 64 128 256 512,safety limit (64 x qubits) reached
+qasmbench,fredkin_n3,3,33.28,30.13,21.07,16,17,36.7,0 2 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,gcm_h6,13,10378.35,9696.09,6844.90,8,12,34.0,0 4 8 16 32 64,3 settings without a reduction
+qasmbench,hhl_n7,7,4101.72,4084.37,2641.28,8,9,35.6,0 4 8 16 32 64,3 settings without a reduction
+qasmbench,ising_n10,10,373.74,374.53,147.92,256,262,60.4,0 4 8 16 32 64 128 256 512,safety limit (64 x qubits) reached
+qasmbench,ising_n26,26,80.59,80.97,33.32,1024,1030,58.7,0 8 16 32 64 128 256 512 1024,safety limit (64 x qubits) reached
+qasmbench,knn_n25,25,374.58,328.40,186.16,128,131,50.3,0 1 8 16 32 64 128 256 512 1024,3 settings without a reduction
+qasmbench,linearsolver_n3,3,53.25,53.25,42.70,4,6,19.8,0 2 4 8 16 32,3 settings without a reduction
+qasmbench,multiplier_n15,15,789.66,704.65,452.43,8,10,42.7,0 2 8 16 32 64,3 settings without a reduction
+qasmbench,multiply_n13,13,136.59,117.96,79.21,4,7,42.0,0 4 8 16 32,3 settings without a reduction
+qasmbench,pea_n5,5,299.78,281.97,131.89,16,20,56.0,0 2 8 16 32 64 128,3 settings without a reduction
+qasmbench,qaoa_n3,3,53.44,53.44,36.43,16,17,31.8,0 2 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,qaoa_n6,6,1197.35,1195.96,1009.56,16,19,15.7,0 1 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,qec_en_n5,5,33.04,32.00,29.00,0,1,12.2,0 2 8 16,3 settings without a reduction
+qasmbench,qf21_n15,15,866.23,814.00,355.14,8,10,59.0,0 2 8 16 32 64,3 settings without a reduction
+qasmbench,qft_n18,18,847.80,822.21,574.30,16,18,32.3,0 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,qft_n4,4,81.56,72.71,42.01,32,32,48.5,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,qpe_n9,9,318.59,290.81,137.15,32,33,56.9,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,qram_n20,20,478.62,416.86,245.64,32,36,48.7,0 1 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,sat_n11,11,1299.30,1115.37,689.92,64,70,46.9,0 2 8 16 32 64 128 256 512,3 settings without a reduction
+qasmbench,sat_n7,7,268.02,233.01,150.07,64,65,44.0,0 4 8 16 32 64 128 256,safety limit (64 x qubits) reached
+qasmbench,simon_n6,5,76.80,67.96,44.42,8,11,42.2,0 2 8 16 32 64,3 settings without a reduction
+qasmbench,swap_test_n25,25,378.25,331.92,202.91,8,11,46.4,0 1 8 16 32 64,3 settings without a reduction
+qasmbench,teleportation_n3,3,16.88,16.00,11.00,4,6,34.8,0 2 4 8 16 32,3 settings without a reduction
+qasmbench,toffoli_n3,3,38.75,33.79,24.07,16,17,37.9,0 2 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,variational_n4,4,106.75,97.08,57.53,32,32,46.1,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,vqe_n4,4,127.57,127.57,82.12,32,32,35.6,0 1 4 8 16 32 64 128 256,3 settings without a reduction
+qasmbench,vqe_uccsd_n4,4,327.52,327.52,234.59,16,16,28.4,0 1 4 8 16 32 64 128,3 settings without a reduction
+qasmbench,vqe_uccsd_n6,6,3228.89,3228.87,2500.81,1,3,22.5,0 1 4 8 16,3 settings without a reduction
+qasmbench,vqe_uccsd_n8,8,15313.09,15313.13,12528.48,8,8,18.2,0 2 8 16 32 64,3 settings without a reduction
+qasmbench,wstate_n27,27,594.57,593.15,459.49,0,3,22.7,0 4 16 32,3 settings without a reduction
+qasmbench,wstate_n3,3,72.60,66.33,45.38,16,17,37.5,0 2 4 8 16 32 64 128,3 settings without a reduction
