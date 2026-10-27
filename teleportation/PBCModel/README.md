@@ -13,8 +13,12 @@ Two simulators are compared on the same chip:
   dyadic injection is executed and billed, and the grid can be sized
   for n + k qubits (`extra_ancilla = k`).
 * **hybrid** (`engine.py`) — a Python re-implementation of RESCQ's
-  scheduling core plus the relocation gadget and a host-selection
-  policy. It has no baseline mode.
+  scheduling core plus the relocation gadget, a host-selection policy,
+  ZZ fusion (a `cx; rz; cx` triple hosted as one ZZ rotation) and a
+  wait-for cycle detector that keeps the host ladders live. It has no
+  baseline mode. The engine as of 2026-10-08 (before fusion, detection
+  and the light host footprint) is preserved as
+  `engine_hybrid_20261008.py`, strategy `hybrid_20261008`.
 
 **Architecture (n + k).** Both run on RESCQ's grid for n + k qubits,
 where n is the circuit's qubit count and k = `extra_ancilla`. The C++
@@ -28,13 +32,19 @@ hosts. With k = 0 both chips are exactly RESCQ's chip for n qubits.
 ```
 PBCModel/
   engine.py                 the event-driven simulator: Tile (busy
-                            intervals + claim queue), Rz/Cnot/HostGadget,
-                            Engine (n + k layout, MST routing, racing
-                            preps, relocation gadget, frame tracking,
-                            host selection), simulate()
+                            intervals + claim queue), Rz/Cnot/FusedZZ/
+                            HostGadget, Engine (n + k layout, MST
+                            routing, racing preps, relocation gadget,
+                            ZZ fusion, frame tracking, host selection,
+                            wait-for cycle detection), simulate()
+  engine_hybrid_20261008.py the engine as of 2026-10-08 (full host
+                            footprint, no fusion, no detection), strategy
+                            'hybrid_20261008', reachable through simulate()
   engine_old_hybrid.py      the preserved pre-redesign engine, strategy
                             'old_hybrid' (slot layout; see "Host
                             selection"), reachable through simulate()
+  archive/hybrid_20261008/  the README and tests that described and
+                            tested the 2026-10-08 engine, byte for byte
   circuits.py               circuit I/O: load_rescq_circuit (RESCQ text
                             format), load_qasm_circuit (OpenQASM 2
                             subset -> engine gate list),
@@ -49,7 +59,13 @@ PBCModel/
                             process per circuit at k = 0, returns
                             per-seed makespans
   experiment_ancilla_nk.py  the n + k experiment (see "Experiment")
-  results/                  experiment outputs
+  experiment_ancilla_nk_wide.py
+                            the same experiment on the wide circuit set
+                            with a sparse k search (see "Experiment")
+  republish_wide.py         redraws the wide results from every k in
+                            the cache, no simulation
+  results/                  experiment outputs (physical/ancilla_nk,
+                            physical/ancilla_nk_wide)
   README.md                 this file
 ```
 
@@ -91,28 +107,44 @@ effective circuit the engine runs.
 ### Engine API
 
 `simulate(num_qubits, gates, seed=0, d=3, p=1e-3, host_cap=None,
-record_events=False, host_strategy="hybrid", extra_ancilla=0) ->
-(engine, cycles)` with `gates` a loader's tuple list.
+record_events=False, host_strategy="hybrid", extra_ancilla=0,
+fuse=True) -> (engine, cycles)` with `gates` a loader's tuple list.
 
 * `extra_ancilla` = k, the number of extra positions on the n + k chip
   (any k >= 0; negative k raises). k = 0 is RESCQ's chip with no hosts,
   so every rotation takes the standard path.
 * `host_cap` bounds the number of simultaneously active hosts;
   `host_cap=0` forbids relocation.
-* `host_strategy="old_hybrid"` dispatches to `engine_old_hybrid.py`,
+* `fuse=False` turns the ZZ-fusion compile pass off (every `cx; rz;
+  cx` triple runs as three gates). The pass also stays off where no
+  fusion could ever commit — k = 0 (no hosts) or `host_cap=0` — so
+  those chips remain RESCQ's standard path, cycle for cycle.
+* `host_strategy="hybrid_20261008"` dispatches to
+  `engine_hybrid_20261008.py` (the engine before the 2026-10-26 merge);
+  `host_strategy="old_hybrid"` dispatches to `engine_old_hybrid.py`,
   with `extra_ancilla` passed as its `extra_slots`.
 
 Outputs carried by the returned engine:
 
 * `stats` — duration lists `CNOT / Hadamard / Rz / prepare / open /
-  MX`; counters `relocations`, `stall_steps`, `starved_flags`, and
-  (when they fired) `reroutes`, `route_defer`, `spec_releases`,
-  `open_corridor` (corridor lengths of the openings);
+  MX` (the two CNOTs of a hosted fused triple have no `CNOT` entry);
+  counters `relocations` (hosted rotations, fused ones included),
+  `fused` / `unfused` (triples hosted / un-fused at their turn),
+  `fused_corridor`, `cycle_checks` / `cycle_breaks` (detector walks /
+  cycles broken; a break repeats once per rung of the freed ladder),
+  `stall_steps`, `starved_flags`, and (when they fired) `reroutes`,
+  `route_defer`, `spec_releases`, `open_corridor` (corridor lengths of
+  the openings). Two further engine attributes: `fused_done`, the
+  hosted triples as `(gid_cx1, gid_cx3, gid_rz)`, and `cycle_log`,
+  every break as `(t, gid, (row, col), head kind, chain of node
+  kinds)`;
 * `events` (when `record_events`) — one tuple
   `(row, col, start, end, tag, gid)` per billed tile interval; tags
-  `inject, prep, prep_trunc, cnot, rotate, open, rung, tail, mx`;
-  `prep_trunc` is a zero-length marker meaning "the latest open prep
-  interval on this tile was truncated at this time";
+  `inject, prep, prep_trunc, cnot, rotate, open, rung, tail, mx,
+  fused_cx`; `prep_trunc` is a zero-length marker meaning "the latest
+  open prep interval on this tile was truncated at this time";
+  `fused_cx` is a zero-length marker on a data tile meaning "this CNOT
+  completed through the fusion whose open starts here";
 * `frame_log` — `(t, gid, kind, bit, parity, flag)` with kinds `open`
   (bit = m0, logged at the open's end), `rung` (bit = s'_k, parity =
   the frame parity used at commitment; commitment time >= the rung's
@@ -287,13 +319,15 @@ step at each popped event time t:
    over bus tiles, edge weight = max endpoint busy over the last 100
    cycles; data, host and dead patches are not bus tiles and never
    enter the tree);
-2. advance every live gadget — commit a published rung bit once its
-   effective frame bits are resolved, run speculative prep during
-   stalls and pending windows (bounded by `STALL_RELEASE`), inject a
-   ready rung, run the Clifford tail, fold;
-3. build frontiers from each wire queue's head (a CNOT requires both
-   wires' heads and both data tiles idle), ordered by
-   (−pendingGates, qubitId); CNOTs are processed before rotations;
+2. advance every live gadget — a gadget that needs a rung site and has
+   none first runs the wait-for check (see "Liveness"); then commit a
+   published rung bit once its effective frame bits are resolved, run
+   speculative prep during stalls and pending windows (bounded by
+   `STALL_RELEASE`), inject a ready rung, run the Clifford tail, fold;
+3. build frontiers from each wire queue's head (a CNOT, or a fused
+   triple's `FusedZZ` entry, requires both wires' heads and both data
+   tiles idle), ordered by (−pendingGates, qubitId); CNOTs are
+   processed before rotations;
 4. CNOTs: `_connect` evaluates 4 rotation hypotheses x Z/X-edge
    endpoint candidates, DFS-routes each over the current MST, and
    claims the earliest-start path on every tile's queue; the CNOT
@@ -301,7 +335,8 @@ step at each popped event time t:
    on the whole path; patch rotations 3 cycles each, performed with an
    adjacent ancilla partner); a path blocked ≥ `REROUTE_AFTER` = 200
    releases its claims and reroutes; if no tree path exists the CNOT
-   defers to the next MST rebuild;
+   defers to the next MST rebuild. A `FusedZZ` at both wire fronts is
+   hosted whole or un-fused on the spot (see "ZZ fusion");
 5. rotations: a relocation attempt first (host selection below; a
    completed or decision-pending rotation never relocates); otherwise
    the standard ladder:
@@ -451,22 +486,26 @@ For a general rz carrying a frame annotation:
   patch, the opening corridor (a BFS path of simultaneously free bus
   tiles from the data tile's Z edge to the host; empty when the host
   is adjacent) and the host; outcome m0; the wire pops immediately so
-  successors flow.
+  successors flow. (A fused triple opens with one `Z_a Z_b Z_h` merge
+  over both data patches and both corridors — see "ZZ fusion".)
 * **LADDER** on the host. The host is an ordinary surface-code patch
   whose Z axis is fixed when it is created at the open (the boundary
   facing the opening must be Z — a free choice at creation, binding
   ever after). Resource-state generation (`_host_candidates`) is
-  RESCQ's racing policy re-anchored at the host, orientation-aware:
-  the two Z-axis neighbours are ZZ sites (1-cycle injection); the
-  X-boundary sides are reachable only through the L tier — the X-side
-  neighbour acts as a corner (claimed even while busy, checked free
-  only at injection) with the state grown on the corner's two
-  neighbours along the host's Z axis, diagonal to the host (2-cycle
-  injection). Each racing copy's preparation time is sampled
-  independently (factory model, rounds / d); the earliest usable copy
-  is injected and every other copy is discarded that instant (claims
-  released, intervals truncated with `prep_trunc` markers); contested
-  tiles belong to whoever claimed first.
+  RESCQ's racing policy re-anchored at the host, orientation-aware and
+  **light** (2026-10-26): the host races only on its two Z-axis
+  neighbours, 1-cycle ZZ sites, and those two tiles are its whole
+  footprint. (Until 2026-10-26 the host also raced through the L tier
+  — the X-side corner with the tile beside it along the Z axis, a
+  2-cycle injection — which occupied up to 8 bus tiles around every
+  active host and cost CNOT routing more than the extra copies
+  returned, most visibly on the QFT circuits. The data-anchored
+  standard path keeps its L tier.) Each racing copy's
+  preparation time is sampled independently (factory model, rounds /
+  d); the earliest usable copy is injected and every other copy is
+  discarded that instant (claims released, intervals truncated with
+  `prep_trunc` markers); contested tiles belong to whoever claimed
+  first.
   Each rung's joint ZZ outcome s'_k and resource MX outcome x'_k are
   sampled and published together when the injection interval ends.
   Rung k terminates iff `s'_k xor m0 xor parity(effective frame) ==
@@ -485,6 +524,32 @@ For a general rz carrying a frame annotation:
   bits of the rungs. `resolved[label] = M` exists only from the fold's
   completion; residue Z^M enters the frame; the host is released when
   the MX completes.
+
+**Why it works (the circuit behind the gadget).** The gadget is the
+two-CX teleportation of a rotation onto an ancilla: prepare the host
+`h = |0>`, `CX(q, h)` (the host now holds a copy of q's Z value), then
+repeat-until-success on the host — attach a resource `|m_θ> = Rz(θ)|+>`,
+`CX(h, r)`, `MZ(r) -> s` (benign iff `s = 0`, otherwise the rotation
+applied was `−θ` and the next rung uses `2θ`) — and finally `MX(h) -> m`
+folds the host back onto q, leaving the Pauli residue `Z^m` on q, which
+the frame absorbs. Lattice surgery has no CX primitive, so the engine
+runs the ZZ-compiled form: `CX(q, h)` on `|0>` becomes the host `|+>`
+merged with q by the measurement `Z_q Z_h -> m0`; each `CX(h, r); MZ(r)`
+becomes the merge `Z_h Z_r -> s'_k` followed by the resource read-out
+`MX(r) -> x'_k` (RESCQ's own injection primitive). The two forms are the
+same circuit under three bookkeeping rules, each verified by exact
+state-vector simulation of every branch: (1) the opening byproduct
+`X_h^{m0}` flips every rung bit, so benign iff `s'_k xor m0 xor
+parity(f) = 0` (f = the data wire's X-frame bit, see "Clifford
+correction sign"); (2) each `Z_h^{x'_k}` commutes past later rungs and
+flips only the fold, so the label is `M = m xor (xor of x'_k)`; (3) the
+residue `Z^M` on q is conjugated through the rest of the circuit as any
+frame bit. m0 and x'_k are known the instant their measurements end,
+so they are XOR constants, never stall sources. A fused triple is the
+same gadget with the data operator `Z_a Z_b` in place of `Z_q`: since
+`cx(a,b); rz(θ) b; cx(a,b) = exp(−iθ Z_a Z_b / 2)`, opening with
+`Z_a Z_b Z_h -> m0` teleports that two-qubit rotation onto the host and
+the residue becomes `(Z_a Z_b)^M`.
 
 Frame tracking is PBCModel's own: labels come from `compile_frames`
 (read-only import from GateModel); **effective-crit pruning** keeps
@@ -511,21 +576,24 @@ corridor, or "run standard".
    remaining weighted path to the DAG sink; cx 2 on both wires, h 2,
    Clifford rz 2, general rz 4; computed once on the wire-order DAG;
    ties on gid); g gets a host only if it is among the top A.
-3. **Non-blocking choice.** With one candidate it is taken. Otherwise
-   the host minimising (hosts cut off, corridor length, position
-   index) wins:
+3. **Non-blocking, least-busy choice.** With one candidate it is
+   taken. Otherwise the host minimising (hosts cut off, footprint
+   traffic, corridor length, position index) wins:
    * *hosts cut off* (`_hosts_cut_off`) = the number of OTHER idle
      hosts that would be left with no path to the data if this
      candidate were granted. It is computed on the static chip:
      blocked tiles are the data, host and dead patches plus the
      RESOURCE TILES (`_host_footprint`) of every active host and of
      the candidate — a host's resource tiles are exactly the tiles its
-     preparation may claim: its 2 Z-side neighbours, its 2 X-side
-     corners and the 2 tiles beside each corner along the Z axis
-     (diagonal to the host), up to 8. A path starts at any data
-     qubit's Z-side bus tile; an idle host counts as reachable if a
-     bus tile next to it is reached. Transient occupancy (routes,
-     preparations in progress) is ignored by design;
+     preparation may claim: its 2 Z-side neighbours. A path starts at
+     any data qubit's Z-side bus tile; an idle host counts as
+     reachable if a bus tile next to it is reached. Transient
+     occupancy (routes, preparations in progress) is ignored by
+     design;
+   * *footprint traffic* (2026-10-26) = the busy time of the
+     candidate's two resource tiles over the last `TRAFFIC_WINDOW` =
+     100 cycles: among equally non-blocking hosts the one in the
+     quietest region keeps its rung sites free of route claims;
    * *corridor length* = BFS depth of the entry;
    * *position index* = the host's row-major position (deterministic
      tie-break).
@@ -536,6 +604,11 @@ only a Clifford correction remains. Only the gadget that owns a host
 touches it (open, rungs, tail, fold). There are no reservations and no
 prefetch.
 
+**`hybrid_20261008`** (`engine_hybrid_20261008.py`): the same n + k
+engine as of 2026-10-08, before the light footprint, the traffic term,
+ZZ fusion and cycle detection were merged (2026-10-26); the archived
+README and tests are in `archive/hybrid_20261008/`.
+
 **`old_hybrid`** (`engine_old_hybrid.py`, the preserved pre-redesign
 engine): hosts on SLOT tiles of a grid laid out for `n + extra_slots`
 qubits, where every phantom position (requested extras plus RESCQ's
@@ -544,6 +617,68 @@ hosts; idle slots are routing fabric but not preparation sites; the
 same coheight arbitration, then the nearest reachable free slot. It
 keeps its original L-tier geometry (the hop past the corner goes
 straight on, so it never yields a site).
+
+### ZZ fusion (parity hosting)
+
+`cx(a,b); rz(θ) b; cx(a,b)` is `exp(−iθ Z_a Z_b / 2)`. When the three
+gates are consecutive on both wires (the rz non-Clifford and annotated
+by `compile_frames`), the compile pass `_fuse_pass` replaces them on
+both wire queues by one `FusedZZ` entry (gid = the rz's gid), which the
+frontier treats like a CNOT. At its turn (`_execute_fused`) it is hosted
+whole: `_pick_fused_host` finds a free host whose SAME Z axis is reached
+by the free-lane BFS from a's Z side and from b's Z side (axis with the
+smaller total depth, ties vertical; ranked by `_pick_host`'s key, with
+the same scarcity arbitration — the fused gate contends as the rotation
+gid2 among the ready general rotations and the ready fused gates), and
+one opening merge measures `Z_a Z_b Z_h` over both corridors and the
+host (1 cycle, tag `open`, gid2, one coin m0 at completion). Both wires
+pop at once; the two CNOTs are marked complete by zero-length
+`fused_cx` records on their data tiles. The ladder, tail and fold are
+the ordinary gadget's with the rz's θ, and the frame bookkeeping reuses
+the rz's annotation verbatim: the criterion set was compiled with the
+rz between the two CNOTs, CX conjugation preserves (anti)commutation,
+and the residue `(Z_a Z_b)^M` is the original `Z_b^M` carried through
+cx3 (state-vector verified). If no host is reachable from both wires
+(or arbitration is lost, or `host_cap` is reached) the triple is
+UN-FUSED exactly — the three original objects back at the head of both
+queues — and cx1 runs through the normal CNOT path in the same step, so
+an un-fused triple costs no extra cycle. The gain is largest on
+circuits built from such triples (QFT, Ising) and is bounded by how
+many triples find a host reachable from both wires at their turn;
+circuits without triples run exactly as with `fuse=False`.
+
+### Liveness: wait-for cycle detection
+
+A host ladder can be caught in a circular wait that nothing in RESCQ's
+FIFO claim discipline resolves: the gadget's rung site is held by a
+claim that waits, transitively, on this gadget's own fold — a
+frame-parked rotation's speculative copy whose missing frame bit is
+this label (corner claims are pushed even on a non-empty queue), or a
+CNOT camped behind such a rotation. The 200-cycle timers
+(`STALL_RELEASE`, `REROUTE_AFTER`) used to be the only way out, ~200
+cycles late. Prevention at claim time (refusing or deferring routes, or
+letting the gadget jump queued CNOTs) was measured to slow dense
+circuits for a trap that forms rarely, so the engine detects instead
+(`_detect`, `_waits_on`, `_break_cycle`): nothing changes until
+a gadget needs a rung site (ladder: host free, no pending bit, nothing
+racing, no free Z-side site; tail: no free neighbour); then it walks
+the wait-for graph from the head claims on its sites — a CNOT waits on
+the head claims of its data tiles and committed path tiles; a
+frame-parked standard rotation or a gadget with a stalled commitment
+waits on the gadgets realizing its unresolved frame bits
+(`_label_gad`); a gadget with no rung site waits on the heads of its
+Z-side sites; a standard rotation at its wire front with no
+preparation waits on the heads of its unit tiles — and only if the
+walk returns to the gadget is the cycle real. The claims ahead are then
+stuck until this gadget folds, so breaking it costs nothing: a
+speculative preparation claim at the head is dropped (as
+`STALL_RELEASE` would do later; the owner re-arms), and the gadget's
+claim is pushed in FRONT of the camped CNOT claims on that site
+(`Tile.push_front`; the tail may use such a site too). In every run in
+which no cycle forms the engine is, event for event, the engine without
+the detector; in a run where one forms it saves the timer's wait. The
+timers remain as safety nets that should never fire
+(`stats["reroutes"]`, `stats["spec_releases"]`).
 
 ## Physical rules the scheduler obeys
 
@@ -586,21 +721,27 @@ all of the following:
    completes, not when it starts.
 8. **Claim-queue discipline** — tile queues are mutexes: an operation
    bills a tile only while it is the queue head and the tile is idle;
-   re-owning a claim preserves its queue position or yields.
+   re-owning a claim preserves its queue position or yields. The one
+   exception is a cycle break (see "Liveness"): the gadget's claim goes
+   ahead of route claims that are provably stuck until the gadget
+   folds, and the tile still bills only its queue head.
 9. **Specified corrections** — every billed Clifford correction names
    the operator it executes: one `clifford_ops` entry on its billed
    interval and tile, issued no earlier than the failing decision that
    fixes its sign.
 
 **Liveness.** The rules forbid illegal schedules; the scheduler must
-also never deadlock. The circular-wait families — camped CNOT ↔ host
-prep sites, speculative claims ↔ their own rotation's corridor, host
-tenancy ↔ tail candidates claimed by waiting CNOTs, and two gadgets
-corner-blocking each other's L pairs — are broken by bounded
+also never deadlock. The circular wait through a host's rung site —
+a claim on the gadget's only free site (a frame-parked rotation's
+speculative copy, or a CNOT camped behind one) that waits on that
+gadget's own fold, and the same shape at the tail — is detected and
+broken the moment it forms (see "Liveness: wait-for cycle detection").
+The remaining guards are safety nets that should never fire: bounded
 speculation (`STALL_RELEASE` = 200), the 200-cycle reroute, route
-deferral, and the usable-winner rule (an L pair can win a race only
-when its corner is owned and idle; losers are never cleared before a
-usable winner exists). Every such intervention is counted in `stats`.
+deferral, and the usable-winner rule of the standard path (an L pair
+can win a race only when its corner is owned and idle; losers are
+never cleared before a usable winner exists; hosts no longer race on L
+pairs). Every such intervention is counted in `stats`.
 
 ## Differences from the C++ scheduler
 
@@ -611,9 +752,9 @@ usable winner exists). Every such intervention is counted in `stats`.
    values (irreproducible by design), and the binary has its own
    wake-granularity idle gaps; the port uses a deterministic order and
    exact event times.
-3. Host-anchored preparation candidates — Z-axis neighbours are
-   1-cycle ZZ sites, the X sides only via the 2-cycle L tier (corner
-   claimed even while busy, free only at injection); tails may use
+3. Host-anchored preparation candidates — the host's two Z-axis
+   neighbours only, 1-cycle ZZ sites (light footprint, 2026-10-26; the
+   data-anchored standard path keeps RESCQ's L tier); tails may use
    either boundary (2 cycles covers the bend).
 4. Host patches are never MST vertices or corridor tiles, idle or
    active; only bus tiles route.
@@ -650,6 +791,13 @@ usable winner exists). Every such intervention is counted in `stats`.
     instead forces success whenever the post-doubled angle is Clifford;
     the C++ baseline implements the same correction (and only that) on
     RESCQ's own code.
+14. ZZ fusion — a `cx; rz; cx` triple consecutive on both wires is
+    hosted as one `Z_a Z_b Z_h`-opened gadget when a host is reachable
+    from both wires, else run as three gates (see "ZZ fusion"). The
+    binary always runs the three gates.
+15. Wait-for cycle detection — a gadget without a rung site breaks a
+    genuine circular wait through itself at once (see "Liveness");
+    the binary has no hosts, hence no such cycle.
 
 ## Experiment (`experiment_ancilla_nk.py`)
 
@@ -666,13 +814,34 @@ code distance d ∈ {3, 13} (p = 1e-3) and every k = 0..n:
 
 Options: `--replot` redraws the plots from the stored JSONs;
 `--arms cpp` or `--arms hybrid` runs one arm only (publishing needs
-both); `--seeds N --cpp-seeds N --only a,b --out DIR` for small runs.
-Finished settings are cached in `runs_cache.jsonl` (resumable); a cache
-holding other run counts is refused.
+both); `--seeds N --cpp-seeds N --only a,b --out DIR` for small runs;
+`--kgrid double` sweeps k = 0, 1, 2, 4, …, n instead of every k;
+`--per-circuit` publishes after every circuit; `--workers N` caps the
+process pool. Finished settings are cached in `runs_cache.jsonl`
+(resumable); a cache holding other run counts is refused. Cached
+`hybrid` entries written before 2026-10-26 come from the archived
+engine (`hybrid_20261008`); the merged engine's arm has to be re-run
+(`--arms hybrid` into a fresh `--out DIR`) before it is compared with
+them.
 
-Outputs (`results/physical/ancilla_nk/`): `ancilla_nk_d<d>.json` (every
-number, per-run makespans included), `ancilla_nk_d<d>.csv` (one row per
-circuit: pristine, baseline and hybrid at k = 0, k*, tiles, baseline and
-hybrid at k*, the improvement, its SEM, the k within 1 SEM),
-`bar_d<d>.png` (baseline vs hybrid at k*, pristine dash) and
-`lines_d<d>.png` (both arms over k = 0..n, one panel per circuit).
+**Wide set** (`--set wide`, 2026-10-22): ten wide-but-shallow
+QASMBench circuits, two per family (ising_n34/n66, adder_n28/n64,
+knn_n41/n67, swap_test_n41/n83, qft_n29/n63), rotation-heavy critical
+paths, own output folder `results/physical/ancilla_nk_wide/`.
+`experiment_ancilla_nk_wide.py` runs it with a SPARSE k search instead
+of every k: per family the best k of the smaller member (as a fraction
+of its n, per distance, from the default set's results) seeds k_s, the
+points k = 0, k_s/2, k_s, 2k_s (k ≤ n) are evaluated for both arms and
+both distances, and while a distance's best sits at the lowest or
+highest k tried the grid grows by halving or doubling until the best is
+interior; 40 hybrid runs and 4 x 10 C++ runs per point; `--fill-grid`
+adds k = 0, 1, 2, 4, …, n. `republish_wide.py` redraws the wide outputs
+from every k present in the cache without simulating.
+
+Outputs (`results/physical/ancilla_nk/`, or `ancilla_nk_wide/`):
+`ancilla_nk_d<d>.json` (every number, per-run makespans included),
+`ancilla_nk_d<d>.csv` (one row per circuit: pristine, baseline and
+hybrid at k = 0, k*, tiles, baseline and hybrid at k*, the improvement,
+its SEM, the k within 1 SEM), `bar_d<d>.png` (baseline vs hybrid at k*,
+pristine dash) and `lines_d<d>.png` (both arms over the swept k, one
+panel per circuit).

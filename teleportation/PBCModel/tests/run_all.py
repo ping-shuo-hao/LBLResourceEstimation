@@ -13,7 +13,7 @@ ORDER = ["test_gadget_rules.py", "test_clifford_sign.py",
          "test_frame_tracking.py",
          "test_realizability.py", "test_layout.py",
          "test_mqt_circuits.py",
-         "test_hybrid.py", "test_old_hybrid.py"]
+         "test_hybrid.py", "test_old_hybrid.py", "test_hybrid_20261008.py"]
 
 
 def main():

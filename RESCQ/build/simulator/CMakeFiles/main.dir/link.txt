@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libmain.a CMakeFiles/main.dir/main.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libmain.a

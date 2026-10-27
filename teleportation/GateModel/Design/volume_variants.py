@@ -539,23 +539,3 @@ def make(arm, path, r, n, s_star):
     if arm == "A0":                                    # the shipped class
         return HybridScheduler(path, r, n=n, s_star=s_star)
     return VariantBase(path, r, n=n, s_star=s_star, **ARMS[arm])
-
-
-_OFFLINE = {}
-
-
-def run_arm(arm, path, k, seed, r=17, max_rounds=4_000_000):
-    """One run of a named arm with the experiments' offline numbers
-    (lookahead n, s* from HybridScheduler(path, r)) -> (cycles, stats, eng).
-    The interface the experiment driver and the verifier call."""
-    path = str(path)
-    if (path, r) not in _OFFLINE:
-        off = HybridScheduler(path, r)
-        _OFFLINE[(path, r)] = (off.n, off.s_star)
-    look, sstar = _OFFLINE[(path, r)]
-    sch = make(arm, path, r, look, sstar)
-    spares = getattr(sch, "spares", False)
-    if spares:
-        install_spares()
-    return run_variant(path, sch, k, r, seed=seed, spares=spares,
-                       max_rounds=max_rounds)

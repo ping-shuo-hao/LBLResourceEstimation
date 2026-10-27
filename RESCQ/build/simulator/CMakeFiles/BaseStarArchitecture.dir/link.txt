@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libBaseStarArchitecture.a CMakeFiles/BaseStarArchitecture.dir/BaseStarArchitecture.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libBaseStarArchitecture.a

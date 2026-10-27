@@ -1,137 +1,82 @@
-# Quantum Resource Estimation
+# Quantum resource estimation — parallel correction for fault-tolerant Rz
 
-A pipeline for estimating the physical resources (qubits, time, error) required to run quantum circuits on fault-tolerant hardware using surface codes.
+Simulation studies of how non-Clifford rotations (Rz, T) are injected and
+corrected on surface-code lattice-surgery hardware, and what that costs in
+execution time and space-time volume. The current line of work is the
+**parallel-correction (relocation) scheduler**: a general rotation is
+teleported onto a parked *host* patch so that its repeat-until-success
+ladder and its frame-gated correction run off the data wire while the
+circuit proceeds; corrections are deferred into the Pauli frame.
 
-Two independent backends are supported and can be compared side-by-side:
-
-| Backend | Module | Entry point |
-|---|---|---|
-| **Qualtran** | `estimation/qualtran_estimator.py` | Bloq call graph + Gidney-Fowler surface code model |
-| **Azure RE** | `estimation/azure_estimator.py` | Q# compiler + Microsoft PSSPC physical model |
-
----
-
-## Repository Structure
+## Where things are
 
 ```
-data/circuits/                   QASM 2.0 circuit files (input)
-estimation/
-  qualtran_estimator.py          Qualtran-based logical + physical estimation
-  azure_estimator.py             Azure Resource Estimator logical + physical estimation
-notebooks/
-  resource_estimation_tutorial.ipynb  End-to-end tutorial: load QASM → both estimators
-requirements.txt
+teleportation/PBCModel/        the main simulator: RESCQ's lattice-surgery
+                               scheduler ported to Python, plus the relocation
+                               gadget, ZZ fusion (cx-rz-cx hosted as one ZZ
+                               rotation), wait-for cycle detection, the C++
+                               RESCQ baseline and the n + k experiment
+                               -> teleportation/PBCModel/README.md
+teleportation/GateModel/Design/ the earlier gate-model simulator (standard vs
+                               hybrid injection, reservations, bounds)
+                               -> teleportation/GateModel/Design/DESIGN.md
+teleportation/tests/           exact state-vector verification of the gadget
+                               rules shared by both models
+                               (test_zz_compiled_gadget.py, test_frame_criterion.py)
+teleportation/scheduler_test/, teleportation/GateModel/old_code/, teleportation/GateModel/Experiments/
+                               earlier studies and superseded code (September);
+                               each has a README, SUMMARY or docstring
+data/circuits/                 benchmark circuits: mqt/Clifford+Rz,
+                               QasmBench/Clifford+Rz, FTBench
+RESCQ/                         the upstream RESCQ simulator — executed, never modified
+PureMagic/, QASMBench/, FTCircuitBench/
+                               external repositories, read-only
+scratch/                       experiment scripts and write-ups; the 2026-10
+                               routing / liveness / fusion study is
+                               scratch/pbc_routing/GUARD_RESULT.md
+qasmbench_hybrid_results_v1_*/ output of an external review's test runner
+                               (2026-10-07, pre-merge engine); its README explains it
+pbc_schedule_tests/            a standalone schedule test script (2026-10-06)
 ```
 
----
-
-## Quickstart
-
-```python
-from qiskit import qasm2
-circuit = qasm2.load("data/circuits/qft_3.qasm")
-```
-
-### Qualtran estimator
-
-```python
-from estimation.qualtran_estimator import (
-    qiskit_to_composite_bloq,
-    logical_estimate,
-    compute_total_t_count,
-    physical_estimate,
-    DEFAULT_PHYSICAL_MODEL,
-)
-
-bloq  = qiskit_to_composite_bloq(circuit, eps=1e-3)
-algo  = logical_estimate(bloq)            # AlgorithmSummary
-t     = compute_total_t_count(algo, error_budget=1e-3)
-phys  = physical_estimate(algo)           # dict: physical_qubits, duration_hr, ...
-```
-
-### Azure Resource Estimator
-
-```python
-from estimation.azure_estimator import (
-    estimate,
-    estimate_from_counts,
-    compute_total_t_count,
-    physical_estimate_from_counts,
-    DEFAULT_PARAMS,
-)
-
-result = estimate(circuit)                          # full Azure RE result dict
-counts = dict(result['logicalCounts'])              # logical gate counts
-t      = compute_total_t_count(counts)             # total T states (Azure native)
-phys   = physical_estimate_from_counts(counts)     # dict: physical_qubits, runtime_ns, ...
-```
-
----
-
-## Qualtran Estimator — Function Reference
-
-**`qiskit_to_composite_bloq(circuit, eps=1e-11)`**
-Converts a Qiskit `QuantumCircuit` gate-by-gate into a Qualtran `CompositeBloq`.
-Special-angle Rz gates are mapped to exact T/S/Z gates; remaining rotations are counted as arbitrary rotations with synthesis precision `eps`.
-
-**`logical_estimate(bloq)`**
-Traverses the bloq call graph and returns an `AlgorithmSummary` with fields:
-`n_algo_qubits`, `n_logical_gates.t`, `.rotation`, `.toffoli`, `.clifford`, `.measurement`, `n_rotation_layers`.
-
-**`compute_total_t_count(algo, error_budget=1e-3)`**
-Converts the `AlgorithmSummary` into a single total T-gate count.
-Rotations are priced using the Beverland formula; Toffoli/CCZ at 4 T each.
-
-**`physical_estimate(algo, model=DEFAULT_PHYSICAL_MODEL)`**
-Maps logical gate counts onto a surface code hardware model.
-Returns `physical_qubits`, `duration_hr`, `qubit_hours`, `error`.
-
-**`DEFAULT_PHYSICAL_MODEL`** — `PhysicalCostModel.make_gidney_fowler(data_d=17)`:
-CCZ2T magic state factory, physical error rate `1e-3`, cycle time `1 µs`, code distance `d=17`.
-Swap for `make_beverland_et_al(data_d=d, factory_ds=(d_X, d_Z, d_m))` to use the 15-to-1 T factory.
-
----
-
-## Azure Estimator — Function Reference
-
-**`estimate(circuit, params=DEFAULT_PARAMS)`**
-Runs the full Azure RE pipeline once (Q# compiler → physical model) and returns the complete result dict.
-Top-level keys: `logicalCounts`, `physicalCounts`, `logicalQubit`, `tfactory`, `errorBudget`.
-
-**`estimate_from_counts(counts, params=DEFAULT_PARAMS)`**
-Same as `estimate()` but takes a pre-computed logical counts dict instead of a circuit.
-Useful for passing Qualtran's `AlgorithmSummary` values directly.
-
-**`compute_total_t_count(counts, params=DEFAULT_PARAMS)`**
-Reads `numTstates` from Azure RE's own breakdown — the total T-state count including literal T gates, rotation synthesis, and CCZ/CCiX decomposition. No manual formula applied.
-
-**`t_count_per_rotation(counts, params=DEFAULT_PARAMS)`**
-Returns Azure's per-rotation T-gate cost (formula from arXiv:2203.10064), allocated from the error budget.
-
-**`physical_estimate_from_counts(counts, params=DEFAULT_PARAMS)`**
-Returns physical resource summary: `physical_qubits`, `runtime_ns`, `logical_error_rate`, `code_distance`.
-
-**`DEFAULT_PARAMS`** — `EstimatorParams()`:
-surface_code QEC, `qubit_gate_ns_e3` hardware model, `error_budget=0.001`.
-Configurable fields: `params.error_budget`, `params.qubit_params.name`, `params.qec_scheme.name`.
-
-Qubit model options: `qubit_gate_ns_e3`, `qubit_gate_ns_e4`, `qubit_gate_us_e3`, `qubit_gate_us_e4`, `qubit_maj_ns_e4`, `qubit_maj_ns_e6`.
-QEC scheme options: `surface_code`, `floquet_code`.
-
----
-
-## Tutorial Notebook
-
-`notebooks/resource_estimation_tutorial.ipynb` walks through the full pipeline:
-1. Load a QASM file with `qiskit.qasm2.load()`
-2. Run the Qualtran estimator — logical counts, T-gate analysis, physical estimate with CCZ2T vs 15-to-1 factory comparison
-3. Run the Azure RE estimator — full result, logical counts, T factory breakdown, physical costs
-4. Side-by-side comparison with matched code distance
-
----
-
-## Requirements
+## Running
 
 ```bash
-pip install -r requirements.txt
+.venv/bin/python teleportation/PBCModel/tests/run_all.py        # the PBC model's verification gate
+.venv/bin/python teleportation/GateModel/Design/test_execution.py  # the gate model's
+.venv/bin/python teleportation/PBCModel/experiment_ancilla_nk.py   # the n + k experiment (after run_all passes)
 ```
+
+Dependencies: `pip install -r requirements.txt` into `.venv`; the C++
+baseline is built by `teleportation/PBCModel/baseline/build.sh` against the
+`RESCQ/` checkout.
+
+## External code and inputs
+
+* `RESCQ/` is vendored (MIT, Sayam Sethi 2025; the simulator of "RESCQ:
+  Realtime Scheduling for Continuous Angle Quantum Error Correction
+  Architectures"), including its `build/` objects, which the C++ baseline
+  links against so that the unchanged scheduler code is bit-identical by
+  construction. It is executed, never modified.
+* `PureMagic/` is a git submodule pinned to `BQSKit/PureMagic@f990c3e`:
+  `git submodule update --init` after cloning. Its Rust build needs GMP and
+  a `CARGO_TARGET_DIR` without spaces in the path; the compile pipeline is
+  `compile_cliffordt -> transpile -> puremagic` (only T in the `.trans`).
+* `QASMBench/` (`pnnl/QASMBench@357b942`) and `FTCircuitBench/`
+  (`AdrianHarkness/FTCircuitBench@28fb424`) are not tracked; clone them
+  next to this README if you want to regenerate circuits.
+* `data/circuits/` carries only the inputs the tests and the n + k
+  experiments load by name (the MQT Clifford+Rz circuits those use and the
+  34 QasmBench Clifford+Rz circuits listed in
+  `teleportation/PBCModel/experiment_ancilla_nk.py`); everything else
+  under `data/` is ignored and regenerable from the two benchmark repos.
+
+## Where to start reading
+
+1. `teleportation/PBCModel/README.md` — the system as it is now.
+2. `teleportation/GateModel/Design/DESIGN.md`, Part II §1–2 and §7 — the
+   idea of parallel correction and the frame machinery.
+3. The docstrings of `teleportation/tests/test_zz_compiled_gadget.py` and
+   `teleportation/PBCModel/tests/test_realizability.py` — how correctness is
+   established (exact simulation of every gadget branch; the physical-rule
+   audit of every recorded schedule).

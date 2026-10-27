@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libGate.a CMakeFiles/Gate.dir/Gate.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libGate.a

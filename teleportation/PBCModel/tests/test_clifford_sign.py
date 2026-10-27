@@ -224,9 +224,11 @@ def c3():
     # (c) standard dyadic failure under frame parity 1 and siblings
     c_gates = [("rz", 1, 0.3), ("h", 1), ("rz", 1, PI / 4)]
     for mA, sB in itertools.product((0, 1), repeat=2):
-        # completion order (re-probed 2026-10-08, L-hop fix): m0A@1,
-        # (s'A1, x'A1)@5, (s'A2, x'A2)@6, mA@7, sB@7 (2-cycle L inject)
-        eng = scripted(c_gates, [0, 1, 0, 0, 0, mA, sB], extra_ancilla=1,
+        # completion order (re-probed 2026-10-26, light host footprint:
+        # A's 1-cycle ZZ rungs end at 4 and 7): m0A@1, (s'A1, x'A1)@4,
+        # (s'A2, x'A2)@7, sB@7 (B's standard outcome publishes first and
+        # PARKS on A's unresolved label), mA@8
+        eng = scripted(c_gates, [0, 1, 0, 0, 0, sB, mA], extra_ancilla=1,
                        host_cap=1)
         assert [g.gid for g in eng.gadgets] == [0]
         dq = eng.data[1]

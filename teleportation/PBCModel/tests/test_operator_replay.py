@@ -126,6 +126,18 @@ class SV:
                     st[tuple(idx)] = 0
         self.st = self._norm(st)
 
+    def zzz(self, i, j, l, m):
+        """Project onto Z_i Z_j Z_l = (-1)^m (the fused gadget's open)."""
+        st = self.st.copy()
+        for bi in (0, 1):
+            for bj in (0, 1):
+                for bl in (0, 1):
+                    if (bi ^ bj ^ bl) != m:
+                        idx = [slice(None)] * self.k
+                        idx[i], idx[j], idx[l] = bi, bj, bl
+                        st[tuple(idx)] = 0
+        self.st = self._norm(st)
+
     def measure(self, i, vec):
         """Project qubit i onto vec and remove it."""
         self.st = self._norm(np.tensordot(np.asarray(vec, complex).conj(),
@@ -154,8 +166,19 @@ def physical_state(n, gates, eng, psi0):
     for op in eng.clifford_ops:
         ops[op[2]].append(op)
     relocated = {g.gid for g in eng.gadgets}
+    # ZZ fusion (2026-10-26): cx(a,b) gid1; rz gid2; cx(a,b) gid3 ran as
+    # ONE gadget opened by Z_a Z_b Z_h = m0. The two CNOTs are skipped
+    # at their positions and the gadget is applied at the rz's (the
+    # triple is consecutive on both wires, so nothing in between acts on
+    # a or b); the ideal operator keeps the three gates, so overlap 1
+    # verifies the fusion physics AND the reuse of the rz's frame
+    # annotation (the residue (Z_a Z_b)^M is Z_b^M carried through cx3)
+    fused = {g2: g1 for g1, g3, g2 in getattr(eng, "fused_done", [])}
+    skip = {g for g1, g3, _ in getattr(eng, "fused_done", []) for g in (g1, g3)}
     sv = SV(psi0, n)
     for gid, g in enumerate(gates):
+        if gid in skip:
+            continue
         if g[0] == "cx":
             sv.cx(g[1], g[2])
             continue
@@ -173,7 +196,11 @@ def physical_state(n, gates, eng, psi0):
             th = math.fmod(2 * th, TWO_PI)
         if gid in relocated:
             h = sv.add(PLUS)
-            sv.zz(q, h, m0[gid])
+            if gid in fused:
+                assert not std[gid], f"fused rz {gid} also injected standard"
+                sv.zzz(gates[fused[gid]][1], q, h, m0[gid])
+            else:
+                sv.zz(q, h, m0[gid])
             for sp, xp in rungs[gid]:
                 r = sv.add(m_state(th))
                 sv.zz(h, r, sp)
@@ -298,8 +325,11 @@ def sign_fixtures():
             out.append((f"rz(pi/8) m0={m0} x'={x1},{x2} m={m}", P8_GATES,
                         [m0, s, x1, s, x2, m], 1, None, m0 == 1))
     for mA, sB in ((1, 0), (0, 1), (1, 1), (0, 0)):
+        # completion order (re-probed 2026-10-26, light host footprint):
+        # B's standard outcome publishes at 7, before A's fold at 8, and
+        # parks on A's label -- so sB precedes mA in the script
         out.append((f"standard rz(pi/4) under M_A={mA}, s_B={sB}", C_GATES,
-                    [0, 1, 0, 0, 0, mA, sB], 1, 1, mA == 1 and sB == 0))
+                    [0, 1, 0, 0, 0, sB, mA], 1, 1, mA == 1 and sB == 0))
     return out
 
 
@@ -315,6 +345,15 @@ def main():
         (4, [("rz", 0, 0.3), ("h", 0), ("rz", 0, 0.7),
              ("h", 0), ("rz", 0, 0.9)]),
         (4, [("rz", 1, math.pi / 4)]),
+        # fusable triples (2026-10-26): a general and a t-like ZZ rotation,
+        # a frame dependency across the fusion, and chained triples
+        (4, [("cx", 0, 1), ("rz", 1, 0.3), ("cx", 0, 1), ("h", 1),
+             ("rz", 1, 0.7)]),
+        (4, [("cx", 0, 1), ("rz", 1, math.pi / 4), ("cx", 0, 1), ("h", 0),
+             ("rz", 0, 1.1), ("h", 1), ("rz", 1, math.pi / 8)]),
+        (3, [("rz", 0, 0.5), ("h", 0), ("cx", 0, 1), ("rz", 1, 0.3),
+             ("cx", 0, 1), ("cx", 1, 2), ("rz", 2, 0.9), ("cx", 1, 2),
+             ("h", 2), ("rz", 2, math.pi / 4)]),
     ]
     jobs = []
     for n, gates in fixtures:
@@ -329,7 +368,7 @@ def main():
                                   ("hybrid", n, None)):
             for seed in range(2):
                 jobs.append((n, gates, seed, strat, extra, cap))
-    n_ops = n_flip = 0
+    n_ops = n_flip = n_fused = 0
     for n, gates, seed, strat, extra, cap in jobs:
         eng = run(Engine, n, gates, seed, strat, extra, cap)
         o = overlap(n, gates, eng, rng)
@@ -338,11 +377,14 @@ def main():
              f"{strat}+{extra} cap={cap}")
         n_ops += len(eng.clifford_ops)
         n_flip += sign_bits(eng)
+        n_fused += eng.stats.get("fused", 0)
         CASES += 1
     assert n_flip, "no sign-bit-1 correction among the recorded runs"
+    assert n_fused >= 8, f"fused gadgets barely exercised ({n_fused})"
     print(f"  O1 physical overlap == 1 on {CASES} recorded runs "
           f"({n_ops} Clifford corrections replayed as recorded, "
-          f"{n_flip} with sign bit 1): ok")
+          f"{n_flip} with sign bit 1; {n_fused} fused ZZ gadgets replayed "
+          f"against the cx-rz-cx ideal): ok")
 
     # ---- O3: sign fixtures ------------------------------------------------
     n_fix = 0
@@ -384,11 +426,12 @@ def main():
     # standard success lands; since the right-angle L hop (2026-10-08) a
     # rotation's own racing copies usually block its corridors on the
     # 3-gate fixture, so the control also runs the 5-gate one with two
-    # hosts, where the window opens (probed: seeds 2 and 6).
+    # hosts, where the window opens (re-probed 2026-10-26 under the light
+    # host footprint: seed 27, caught with overlap 0.27).
     caught = 0
     for gates, extra, cap in ((fixtures[0][1], 1, 1),
                               (fixtures[1][1], 2, None)):
-        for seed in range(16):
+        for seed in range(32):
             ref = run(Engine, 4, gates, seed, "hybrid", extra, cap)
             eng = run(PhantomReloc, 4, gates, seed, "hybrid", extra, cap)
             if eng.stats["relocations"] > ref.stats["relocations"] \

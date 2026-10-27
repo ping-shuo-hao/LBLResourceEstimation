@@ -52,6 +52,29 @@ Faithfulness notes (deviations are deliberate and local):
     routing detours around parked hosts (the a10 rule: a bound host is
     never offered).
 
+Three additions merged 2026-10-26 (each measured against the previous
+engine at 100 paired seeds per circuit, scratch/pbc_routing/GUARD_RESULT.md;
+the engine as of 2026-10-08 is preserved byte for byte as
+engine_hybrid_20261008.py, strategy 'hybrid_20261008' in simulate()):
+  * light host footprint + least-busy host: a host's ladder races only
+    on its two Z-side neighbours (1-cycle ZZ rungs; the 2-cycle L tier
+    remains the data-anchored standard path's), and among the reachable
+    free hosts the one whose footprint was least busy over the last
+    TRAFFIC_WINDOW cycles is taken, after the cut-off criterion
+    (_host_candidates, _host_footprint, _hosts_cut_off);
+  * ZZ fusion (parity hosting): cx(a,b); rz(theta) b; cx(a,b) ==
+    exp(-i theta Z_a Z_b / 2) runs as ONE hosted gadget opened by a
+    single Z_a Z_b Z_h merge over both wires' corridors (FusedZZ,
+    _fuse_pass, _pick_fused_host, _execute_fused); the triple is
+    un-fused exactly, at no cost, when no host is reachable from both
+    wires at its turn;
+  * wait-for cycle detection: a gadget that needs a rung site and has
+    none walks the wait-for graph from the head claims on its sites and
+    breaks only a cycle that returns to it (_waits_on, _detect,
+    _break_cycle) -- otherwise the schedule is untouched, event for
+    event. STALL_RELEASE and REROUTE_AFTER stay as safety nets that
+    should never fire.
+
 Every tile occupation is recorded in `self.events`; tests/test_realizability
 audits them for overlaps, unclaimed use, and rule violations.
 """
@@ -84,6 +107,8 @@ MX_TIME = 1.0              # fold-back MX on the host
 STALL_RELEASE = 200.0      # a commitment stall older than this drops its
                            # speculative prep claims (liveness; see
                            # _process_gadget) -- same family as REROUTE_AFTER
+TRAFFIC_WINDOW = 100.0     # host choice: footprint busy time over this
+                           # many past cycles ranks the free hosts
 
 EPS = 1e-9
 
@@ -142,6 +167,11 @@ class Tile:
     def push(self, owner, assoc=None):
         self.queue.append((owner, assoc))
 
+    def push_front(self, owner, assoc=None):
+        """Only a cycle break uses this: the gadget's claim goes ahead of
+        CNOT claims that are provably stuck until the gadget folds."""
+        self.queue.insert(0, (owner, assoc))
+
     def top(self):
         return self.queue[0][0] if self.queue else None
 
@@ -185,6 +215,19 @@ class Cnot:
         self.start = None
 
 
+class FusedZZ(Cnot):
+    """cx(a,b) gid1; rz(theta) b gid2; cx(a,b) gid3 as ONE CNOT-like queue
+    entry on wires a (control) and b (target), gid = gid2: the triple is
+    exp(-i theta Z_a Z_b / 2) and is hosted whole (see _execute_fused).
+    The frontier treats it like a CNOT (ready when it tops both tiles
+    and both are free); it never holds a bus-tile claim."""
+    __slots__ = ("cx1", "rz", "cx3")
+
+    def __init__(self, cx1, rz, cx3):
+        super().__init__(rz.gid, cx1.control, cx1.target)
+        self.cx1, self.rz, self.cx3 = cx1, rz, cx3
+
+
 class HostGadget:
     """A relocated rotation living on its host tile (parallel arm only)."""
     __slots__ = ("gid", "src", "host", "theta", "rung", "m0", "bit",
@@ -221,10 +264,11 @@ class Engine:
     def __init__(self, num_qubits, gates, d=3, p=1e-3, seed=0,
                  mst_freq=100.0, host_cap=None,
                  record_events=True, host_strategy="hybrid",
-                 extra_ancilla=0):
+                 extra_ancilla=0, fuse=True):
         if host_strategy != "hybrid":
             raise ValueError(f"unknown host_strategy {host_strategy!r} "
-                             f"(old_hybrid lives in engine_old_hybrid.py)")
+                             f"(old_hybrid lives in engine_old_hybrid.py, "
+                             f"hybrid_20261008 in engine_hybrid_20261008.py)")
         if extra_ancilla < 0:
             raise ValueError(f"extra_ancilla must be >= 0, got {extra_ancilla}")
         self.num_qubits = num_qubits
@@ -265,7 +309,9 @@ class Engine:
         self.msts = {}                      # avail_time -> set of edges
         self.stats = {"CNOT": [], "Hadamard": [], "Rz": [], "prepare": [],
                       "open": [], "MX": [], "stall_steps": 0,
-                      "relocations": 0, "starved_flags": 0}
+                      "relocations": 0, "starved_flags": 0,
+                      "fused": 0, "unfused": 0, "fused_corridor": 0,
+                      "cycle_checks": 0, "cycle_breaks": 0}
         self.events = [] if record_events else None
 
         # ---- relocation (host strategies) ---------------------------------
@@ -312,7 +358,22 @@ class Engine:
         comp = compile_frames(to_gatenodes(gates))
         self.ann = comp.annotations         # gid -> Annotation
 
+        # ---- liveness: wait-for cycle detection (see _detect) ------------
+        self._label_gad = {}                # frame label -> gadget realizing it
+        self._jump_site = None              # rung site a break just freed
+        self.cycle_log = []                 # (t, gid, (row, col), head kind, chain)
+
         self._compute_mst(-MST_COMPUTATION_TIME)
+
+        # ---- ZZ fusion (parity hosting): compile pass on the wire queues --
+        # only where a fusion can ever commit (hosts exist, relocation not
+        # capped to 0): a FusedZZ that must un-fuse at its turn would still
+        # change the frontier's ordering key while it sits on the wire,
+        # and k = 0 must stay RESCQ's standard path, cycle for cycle
+        self.fuse = fuse and bool(self.host_tiles) and host_cap != 0
+        self.fused, self.fused_done = [], []        # FusedZZ objs; (g1, g3, g2)
+        if self.fuse:
+            self._fuse_pass()
 
     # ---------------------------------------------------------------- layout
     def _build_layout(self, n, k):
@@ -483,44 +544,32 @@ class Engine:
         (2026-10-06 fix). The host is an ordinary patch whose Z axis is
         fixed when it is created at the open (the boundary facing the
         opening must be Z, a free choice at creation and never after).
-        The two Z-axis neighbours are ZZ sites (1-cycle injection); the
-        perpendicular X-boundary sides are reachable only through the
-        L tier -- the X-side neighbour acts as a CORNER, claimed even
-        while busy exactly like the data-anchored enumeration and
-        checked free only at injection, with the state grown on the
-        corner's two neighbours along the host's Z axis, diagonal to
-        the host (2-cycle injection: a bent-patch step plus the merge).
+        The two Z-axis neighbours are ZZ sites (1-cycle injection), and
+        they are the host's WHOLE footprint (light footprint, 2026-10-26):
+        the 2-cycle L tier through the X-side corners that the host used
+        to race on as well occupied up to 8 bus tiles around every active
+        host and cost the CNOT routing more than the second-tier copies
+        returned (-4 to -8 % on QFT without it, equal elsewhere). The
+        data-anchored standard path keeps its L tier.
         An earlier version offered 1-cycle ZZ on all four sides; that
         idealisation under-billed a measured 47 % of rung injections and
-        is gone."""
+        is gone. Last resort: the site a cycle break has just freed for
+        this gadget (see _detect) is offered although CNOT claims queue
+        on it; _process_prep puts the gadget's claim in front of them."""
         r, c = host.row, host.col
-        if z_vertical:
-            zn = ((r - 1, c), (r + 1, c))
-            xn = ((r, c - 1), (r, c + 1))
-        else:
-            zn = ((r, c - 1), (r, c + 1))
-            xn = ((r - 1, c), (r + 1, c))
+        zn = ((r - 1, c), (r + 1, c)) if z_vertical else ((r, c - 1),
+                                                          (r, c + 1))
         out = []
         for rc in zn:
             a = self._anc(*rc)
-            if a is None:
-                continue
-            if a.top() is None and a.busy_until() <= self.t + EPS:
+            if a is not None and a.top() is None \
+                    and a.busy_until() <= self.t + EPS:
                 out.append((a, None))
-        for rc in xn:
-            corner = self._anc(*rc)
-            if corner is None:
-                continue
-            hops = (((corner.row - 1, corner.col),
-                     (corner.row + 1, corner.col)) if z_vertical else
-                    ((corner.row, corner.col - 1),
-                     (corner.row, corner.col + 1)))
-            for rc2 in hops:
-                a2 = self._anc(*rc2)
-                if a2 is None or a2 is host:
-                    continue
-                if a2.top() is None and a2.busy_until() <= self.t + EPS:
-                    out.append((a2, corner))
+        js = self._jump_site
+        if not out and js is not None and (js.row, js.col) in zn \
+                and js.busy_until() <= self.t + EPS \
+                and all(isinstance(o, Cnot) for o, _ in js.queue):
+            out.append((js, None))
         return out
 
     # ------------------------------------------------------------ MST / paths
@@ -697,6 +746,8 @@ class Engine:
                 pass
 
     def _execute_cnot(self, g):
+        if isinstance(g, FusedZZ):
+            return self._execute_fused(g)
         if g.start is None:
             g.start = self.t
         q1, q2 = self.data[g.control], self.data[g.target]
@@ -749,6 +800,225 @@ class Engine:
         del self.paths[tuple(sorted([(q1.row, q1.col), (q2.row, q2.col)]))]
         self.stats["CNOT"].append(end - g.start)
 
+    # ------------------------------------------------ ZZ fusion (parity hosting)
+    # Physics:  cx(a,b); rz(theta) b; cx(a,b)  ==  exp(-i theta Z_a Z_b / 2).
+    # A fused triple is executed as ONE hosted gadget: a single opening
+    # merge measures Z_a Z_b Z_h over corridor(a->h) + corridor(b->h) + h
+    # (1 cycle, tag "open", gid = the rz's gid, one coin m0 drawn at
+    # completion exactly like a relocation's open), then the ordinary
+    # HostGadget ladder / tail / fold with the rz's theta. Frame
+    # bookkeeping reuses self.ann[rz.gid] verbatim: the criterion set was
+    # compiled on the original circuit, where the rz sits between the two
+    # CNOTs, and CX conjugation preserves (anti)commutation -- the
+    # gadget's residue (Z_a Z_b)^M is the original Z_b^M carried through
+    # cx3 (state-vector replay: tests/test_operator_replay).
+    def _fuse_pass(self):
+        """Compile pass on the wire queues: on wire b the consecutive
+        entries [cx(a,b) gid1, rz(b) gid2, cx(a,b) gid3] with the rz
+        non-Clifford and annotated, and on wire a [gid1, gid3]
+        consecutive, are replaced on BOTH queues by one FusedZZ. Greedy
+        left to right; a Cnot already fused is never reused."""
+        for rz in self.gates:
+            if not (isinstance(rz, Rz) and rz.name == "Rz"
+                    and rz.non_clifford() and rz.gid in self.ann):
+                continue
+            qb = self.data[rz.qubit].queue
+            i = qb.index((rz, None))
+            if i == 0 or i + 1 >= len(qb):
+                continue
+            c1, c3 = qb[i - 1][0], qb[i + 1][0]
+            if type(c1) is not Cnot or type(c3) is not Cnot:
+                continue                     # not a CNOT, or already fused
+            if not (c1.target == rz.qubit == c3.target
+                    and c1.control == c3.control):
+                continue
+            qa = self.data[c1.control].queue
+            j = qa.index((c1, None))
+            if j + 1 >= len(qa) or qa[j + 1][0] is not c3:
+                continue
+            f = FusedZZ(c1, rz, c3)
+            qb[i - 1:i + 2] = [(f, None)]
+            qa[j:j + 2] = [(f, None)]
+            self.fused.append(f)
+
+    def _lane_bfs(self, dq):
+        """_pick_host's corridor search: BFS over free bus tiles from the
+        data tile's Z-side neighbours -> (prev, depth)."""
+        r, c = dq.row, dq.col
+        zn = ([(r - 1, c), (r + 1, c)] if dq.rotated
+              else [(r, c - 1), (r, c + 1)])
+        prev, depth, frontier = {}, {}, []
+        for rc in zn:
+            a = self._anc(*rc)
+            if a is not None and self._free_lane(a):
+                prev[(a.row, a.col)] = None
+                depth[(a.row, a.col)] = 0
+                frontier.append(a)
+        while frontier:
+            nxt = []
+            for a in frontier:
+                for rc in ((a.row, a.col + 1), (a.row + 1, a.col),
+                           (a.row - 1, a.col), (a.row, a.col - 1)):
+                    b = self._anc(*rc)
+                    if b is None or (b.row, b.col) in prev \
+                            or not self._free_lane(b):
+                        continue
+                    prev[(b.row, b.col)] = (a.row, a.col)
+                    depth[(b.row, b.col)] = depth[(a.row, a.col)] + 1
+                    nxt.append(b)
+            frontier = nxt
+        return prev, depth
+
+    def _corridor(self, prev, coord):
+        out, rc = [], coord
+        while rc is not None:
+            out.append(self.tiles[rc])
+            rc = prev[rc]
+        out.reverse()
+        return out
+
+    def _ready_pair(self, g):
+        qa, qb = self.data[g.control], self.data[g.target]
+        return (qa.top() is g and qb.top() is g
+                and qa.busy_until() <= self.t + EPS
+                and qb.busy_until() <= self.t + EPS)
+
+    def _pick_fused_host(self, qa, qb, g):
+        """A host h such that the free-lane BFS from a's Z side and the
+        one from b's Z side both reach a neighbour on the SAME Z axis of
+        h (vertical: above/below, horizontal: left/right; the axis with
+        the smaller total depth, ties vertical). Choice by _pick_host's
+        key ((hosts cut off, footprint traffic), total corridor depth,
+        host index); scarcity arbitration as in _pick_host with the fused
+        gate as the rotation gid2 -- the contenders are the ready general
+        rotations in rz_frontier plus the ready FusedZZ gates in
+        cx_frontier. -> ((host, z_vertical, corridor_a, corridor_b),
+        None) or (None, reason)."""
+        pa, da = self._lane_bfs(qa)
+        if not pa:
+            return None, "no_lane_a"
+        pb, db = self._lane_bfs(qb)
+        if not pb:
+            return None, "no_lane_b"
+        free = []                           # (h, zv, ea, eb, depth sum)
+        for h in self.host_tiles:
+            if h in self.active_hosts or h.top() is not None \
+                    or h.busy_until() > self.t + EPS:
+                continue
+            r, c = h.row, h.col
+            best = None
+            for zv, axis in ((True, ((r - 1, c), (r + 1, c))),
+                             (False, ((r, c - 1), (r, c + 1)))):
+                ea = min((rc for rc in axis if rc in pa), key=da.get,
+                         default=None)
+                eb = min((rc for rc in axis if rc in pb), key=db.get,
+                         default=None)
+                if ea is None or eb is None or not self._host_candidates(h, zv):
+                    continue
+                key = (da[ea] + db[eb], not zv)
+                if best is None or key < best[0]:
+                    best = (key, zv, ea, eb)
+            if best is not None:
+                free.append((h, best[1], best[2], best[3], best[0][0]))
+        A = len(free)
+        if A == 0:
+            return None, "no_host"
+        ready = []
+        for _, qid in self.rz_frontier:
+            o = self.data[qid].top()
+            if (isinstance(o, Rz) and o.name == "Rz"
+                    and o.non_clifford() and o.gid in self.ann
+                    and not o.succeeded
+                    and self.data[qid].busy_until() <= self.t + EPS):
+                ready.append((-self.cohei[o.gid], o.gid))
+        for _, qid in self.cx_frontier:
+            o = self.data[qid].top()
+            if isinstance(o, FusedZZ) and self._ready_pair(o):
+                ready.append((-self.cohei[o.gid], o.gid))
+        ready.sort()
+        if g.gid not in {gid for _, gid in ready[:A]}:
+            return None, "arbitration"
+        if A == 1:
+            h, zv, ea, eb, _ = free[0]
+        else:
+            h, zv, ea, eb, _ = min(free, key=lambda f: (
+                self._hosts_cut_off(f[0], f[1]), f[4], self.host_index[f[0]]))
+        return (h, zv, self._corridor(pa, ea), self._corridor(pb, eb)), None
+
+    def _execute_fused(self, g):
+        """A FusedZZ at both wire fronts: host it, or un-fuse it exactly
+        and run cx1 through the normal CNOT path in the same step (an
+        unfused triple costs no extra cycle)."""
+        if g.start is None:
+            g.start = self.t
+        qa, qb = self.data[g.control], self.data[g.target]
+        if qa.busy_until() > self.t + EPS or qb.busy_until() > self.t + EPS:
+            return
+        if self.host_cap is not None \
+                and len(self.active_hosts) >= self.host_cap:
+            pick = None
+        else:
+            pick, _ = self._pick_fused_host(qa, qb, g)
+        if pick is None:
+            self._unfuse(g)
+            return self._execute_cnot(g.cx1)
+        host, zv, ca, cb = pick
+        rz, t = g.rz, self.t
+        # ---- commit, as _try_relocate ---------------------------------------
+        ann = self.ann[rz.gid]
+        gad = HostGadget(rz.gid, rz, host, rz.theta, ann.label,
+                         frozenset(ann.crit), ann.kind)
+        gad.start = g.start
+        gad.z_vertical = zv
+        self._schedule_meas(t + OPEN_TIME, gad, "open")
+        gad.phase = "open"
+        gad.opened_at = t + OPEN_TIME
+        host.push(gad)
+        self.active_hosts.add(host)
+        self._host_gad[host] = gad
+        self._label_gad[ann.label] = gad
+        self.realized.add(ann.label)
+        corridor = list(dict.fromkeys(ca + cb))      # union, each tile once
+        for tl in (qa, qb, host, *corridor):
+            self._busy(tl, t, t + OPEN_TIME, "open", rz.gid)
+        # the two CNOTs are completed by the fusion: zero-length markers
+        # on their data tiles, no stats["CNOT"] entry (the audit's CNOT
+        # count is n_cx - 2 * len(fused_done))
+        self._record(qa, t, t, "fused_cx", g.cx1.gid)
+        self._record(qb, t, t, "fused_cx", g.cx3.gid)
+        self.stats["open_corridor"] = \
+            self.stats.get("open_corridor", 0) + len(corridor)
+        self.stats["open"].append(OPEN_TIME)
+        self.stats["relocations"] += 1
+        self.stats["fused"] += 1
+        self.stats["fused_corridor"] += len(corridor)
+        # pop from both data queues: successors flow after the open
+        self.cx_frontier.discard((-qa.pending(), g.control))
+        self.in_frontier.discard(g.control)
+        self.in_frontier.discard(g.target)
+        qa.remove(g)
+        qb.remove(g)
+        self.free_info[g.control] = t
+        self.free_info[g.target] = t
+        self.gadgets.append(gad)
+        self.fused_done.append((g.cx1.gid, g.cx3.gid, rz.gid))
+        self._push_time(t + OPEN_TIME)
+
+    def _unfuse(self, g):
+        """Exact un-fusion: the three original objects back at the head of
+        both queues in the original order; the frontier entry is re-keyed
+        to the new queue length (a and b stay in in_frontier)."""
+        qa, qb = self.data[g.control], self.data[g.target]
+        self.cx_frontier.discard((-qa.pending(), g.control))
+        i = qb.queue.index((g, None))
+        qb.queue[i:i + 1] = [(g.cx1, None), (g.rz, None), (g.cx3, None)]
+        j = qa.queue.index((g, None))
+        qa.queue[j:j + 1] = [(g.cx1, None), (g.cx3, None)]
+        self.cx_frontier.add((-qa.pending(), g.control))
+        if g.cx1.start is None:
+            g.cx1.start = g.start
+        self.stats["unfused"] += 1
+
     # ---------------------------------------------------------------- Rz prep
     def _process_prep(self, anchor_tile, owner, theta, non_clifford,
                       info_time, preparing, z_vertical=True):
@@ -785,7 +1055,10 @@ class Engine:
             if key in have:
                 continue
             actual = self._prep_sample() if non_clifford else 0.0
-            a.push(owner)
+            if a is self._jump_site:        # a cycle break: ahead of the
+                a.push_front(owner)         # camped CNOT claims (_detect)
+            else:
+                a.push(owner)
             if corner is not None:
                 corner.push(owner, a)
             self._busy(a, self.t, self.t + actual, "prep", -1,
@@ -959,11 +1232,13 @@ class Engine:
     # Greedy (user design 2026-10-08): a ready rotation at its wire front
     # gets a host whenever one is free and reachable; simultaneous
     # requests are ordered by weighted coheight; among the free hosts,
-    # take the closest one whose grant keeps every idle host reachable
-    # from some data qubit, counting active hosts and the candidate --
-    # each with its resource-generation tiles -- as blocked; if every
-    # candidate cuts some idle host off, take the one cutting off the
-    # fewest. Ties: corridor length, then position index.
+    # take the one whose grant keeps every idle host reachable from some
+    # data qubit, counting active hosts and the candidate -- each with
+    # its resource-generation tiles -- as blocked; if every candidate
+    # cuts some idle host off, take the one cutting off the fewest; then
+    # (2026-10-26) the one whose footprint carried the least traffic over
+    # the last TRAFFIC_WINDOW cycles. Ties: corridor length, then
+    # position index.
     @staticmethod
     def _gate_weight(g):
         """RESCQ billing as coheight/arrival weights (user choice)."""
@@ -975,28 +1250,13 @@ class Engine:
 
     def _host_footprint(self, host, z_vertical):
         """Coordinates of the bus tiles this host may claim for resource
-        generation: exactly what _host_candidates can offer (its 2
-        Z-side neighbours, its 2 X-side corners and the 2 tiles beside
-        each corner along the Z axis -- up to 8), ignoring whether they
-        are busy right now."""
+        generation: exactly what _host_candidates can offer -- its 2
+        Z-side neighbours (light footprint) -- ignoring whether they are
+        busy right now."""
         r, c = host.row, host.col
-        if z_vertical:
-            zn = ((r - 1, c), (r + 1, c))
-            xn = ((r, c - 1), (r, c + 1))
-        else:
-            zn = ((r, c - 1), (r, c + 1))
-            xn = ((r - 1, c), (r + 1, c))
-        out = {rc for rc in zn if self._anc(*rc) is not None}
-        for rc in xn:
-            if self._anc(*rc) is None:
-                continue
-            out.add(rc)
-            hops = (((rc[0] - 1, rc[1]), (rc[0] + 1, rc[1])) if z_vertical
-                    else ((rc[0], rc[1] - 1), (rc[0], rc[1] + 1)))
-            for rc2 in hops:
-                if rc2 != (r, c) and self._anc(*rc2) is not None:
-                    out.add(rc2)
-        return out
+        zn = ((r - 1, c), (r + 1, c)) if z_vertical else ((r, c - 1),
+                                                          (r, c + 1))
+        return {rc for rc in zn if self._anc(*rc) is not None}
 
     @staticmethod
     def _z_side(tile):
@@ -1005,18 +1265,26 @@ class Engine:
                 else ((r, c - 1), (r, c + 1)))
 
     def _hosts_cut_off(self, cand, cand_zv):
-        """Idle hosts left with no path to any data qubit if `cand` is
-        granted. Blocked: data, host and dead patches (never routable)
-        plus the resource tiles of every active host and of `cand`.
-        Paths start at the data qubits' Z-side bus tiles and must reach
-        a bus tile next to the idle host. Transient occupancy (routes,
-        preparations in progress) is ignored by design."""
+        """Host ranking key: (idle hosts cut off, footprint traffic).
+        Cut off = idle hosts left with no path to any data qubit if
+        `cand` is granted. Blocked: data, host and dead patches (never
+        routable) plus the resource tiles of every active host and of
+        `cand`. Paths start at the data qubits' Z-side bus tiles and must
+        reach a bus tile next to the idle host. Transient occupancy
+        (routes, preparations in progress) is ignored by design.
+        Traffic = the busy time of the candidate's footprint tiles over
+        the last TRAFFIC_WINDOW cycles (least-busy host, 2026-10-26):
+        among equally non-blocking hosts, the one in the quietest region
+        keeps its rung sites free of route claims."""
+        busy = round(sum(self.tiles[rc].total_busy(self.t - TRAFFIC_WINDOW,
+                                                   self.t)
+                         for rc in self._host_footprint(cand, cand_zv)), 9)
         active = tuple(sorted((h.row, h.col, self._host_gad[h].z_vertical)
                               for h in self.active_hosts))
         rot = tuple(q for q, t in self.data.items() if t.rotated)
         key = (active, cand.row, cand.col, cand_zv, rot)
         if key in self._cut_cache:
-            return self._cut_cache[key]
+            return self._cut_cache[key], busy
         blocked = self._host_footprint(cand, cand_zv)
         for h in self.active_hosts:
             blocked |= self._host_footprint(h, self._host_gad[h].z_vertical)
@@ -1047,7 +1315,7 @@ class Engine:
             if not any(rc in seen for rc in nbs):
                 cut += 1
         self._cut_cache[key] = cut
-        return cut
+        return cut, busy
 
     def _pick_host(self, dq, g):
         """Returns (host, corridor) or (None, []). Corridor search: BFS
@@ -1170,6 +1438,7 @@ class Engine:
         host.push(gad)
         self.active_hosts.add(host)
         self._host_gad[host] = gad
+        self._label_gad[ann.label] = gad
         self.realized.add(ann.label)
         self._busy(dq, self.t, self.t + OPEN_TIME, "open", g.gid)
         self._busy(host, self.t, self.t + OPEN_TIME, "open", g.gid)
@@ -1233,7 +1502,200 @@ class Engine:
     def _crit_parity(self, eff):
         return sum(self.resolved[m] for m in eff) & 1
 
+    # ------------------------------------- liveness: wait-for cycle detection
+    # The circular wait (critic dissection, 2026-10-26): a gadget's rung
+    # site is held by a claim that waits, transitively, on this gadget's
+    # own fold -- a frame-parked rotation's speculative copy whose missing
+    # frame bit is this label, or a CNOT camped behind such a rotation.
+    # Prevention at claim time (refusing or deferring routes) was measured
+    # to cost 4-13 % on dense circuits for a trap that forms in ~0.1 % of
+    # runs, so the engine detects instead: nothing changes until a gadget
+    # needs a rung site and has none; then it walks the wait-for graph
+    # from the head claims on its sites, and only if the walk returns to
+    # the gadget is the cycle real -- the claims ahead are stuck until it
+    # folds, so breaking it costs nothing. Verified by independent
+    # reconstruction of every break and byte-identity with the previous
+    # engine in every run without a break.
+    def _zsites(self, gad):
+        h = gad.host
+        r, c = h.row, h.col
+        zn = ((r - 1, c), (r + 1, c)) if gad.z_vertical else ((r, c - 1),
+                                                              (r, c + 1))
+        return [a for rc in zn if (a := self._anc(*rc)) is not None]
+
+    def _unit_tiles(self, dq):
+        """Bus tiles a data-anchored preparation can claim (Z-side sites,
+        X-side corners and the corners' hops along the data's Z axis)."""
+        r, c = dq.row, dq.col
+        zn = ([(r - 1, c), (r + 1, c)] if dq.rotated else [(r, c - 1), (r, c + 1)])
+        xn = ([(r, c - 1), (r, c + 1)] if dq.rotated else [(r - 1, c), (r + 1, c)])
+        out = [a for rc in zn if (a := self._anc(*rc)) is not None]
+        for rc in xn:
+            corner = self._anc(*rc)
+            if corner is None:
+                continue
+            out.append(corner)
+            nxt = ([(corner.row - 1, corner.col), (corner.row + 1, corner.col)]
+                   if dq.rotated
+                   else [(corner.row, corner.col - 1), (corner.row, corner.col + 1)])
+            out += [a for rc2 in nxt if (a := self._anc(*rc2)) is not None]
+        return out
+
+    def _unresolved_gadgets(self, crit):
+        return [self._label_gad[m] for m in crit
+                if m in self.realized and m not in self.resolved
+                and m in self._label_gad]
+
+    def _waits_on(self, node):
+        """Claims `node` cannot proceed past. Over-approximation is safe
+        (it can only add a spurious break, never miss a real cycle); the
+        bounded waits -- busy tiles, patch rotations, measurements in
+        flight, opens -- are no edges. A CNOT waits on the head claims of
+        its data tiles and committed path tiles; a frame-parked rotation
+        or a gadget with a stalled commitment on the gadgets realizing
+        its unresolved frame bits; a gadget without a rung site on the
+        heads of its Z-side sites; a standard rotation at its wire front
+        with no preparation on the heads of its unit tiles."""
+        t = self.t
+        if isinstance(node, Cnot):           # FusedZZ included: never claims
+            q1, q2 = self.data[node.control], self.data[node.target]
+            out = [q.top() for q in (q1, q2)
+                   if q.top() is not None and q.top() is not node]
+            key = tuple(sorted([(q1.row, q1.col), (q2.row, q2.col)]))
+            if key in self.paths:
+                out += [tl.top() for tl in self.paths[key][1][1:-1]
+                        if tl.top() is not None and tl.top() is not node]
+            return out
+        if isinstance(node, HostGadget):
+            if node.phase == "ladder" and node.bit is not None:
+                return self._unresolved_gadgets(node.crit)   # stalled commit
+            if node.phase == "ladder" and not node.preparing \
+                    and node.host.busy_until() <= t + EPS:
+                return [s.top() for s in self._zsites(node)
+                        if s.top() is not None and s.top() is not node]
+            if node.phase == "tail" and node.host.busy_until() <= t + EPS:
+                nb = [a for rc in ((node.host.row, node.host.col + 1),
+                                   (node.host.row + 1, node.host.col),
+                                   (node.host.row - 1, node.host.col),
+                                   (node.host.row, node.host.col - 1))
+                      if (a := self._anc(*rc)) is not None]
+                if any(a.top() is None and a.busy_until() <= t + EPS for a in nb):
+                    return []
+                return [a.top() for a in nb
+                        if a.top() is not None and a.top() is not node]
+            return []
+        if isinstance(node, Rz):
+            if node.succeeded or node.std_wait == "fly":
+                return []
+            if node.std_wait == "frame":
+                crit = self.ann[node.gid].crit if node.gid in self.ann else ()
+                return self._unresolved_gadgets(crit)
+            dq = self.data[node.qubit]
+            if node.preparing or dq.top() is not node:
+                return []
+            return [a.top() for a in self._unit_tiles(dq)
+                    if a.top() is not None and a.top() is not node]
+        return []
+
+    def _reaches(self, start, target):
+        """DFS over the wait-for graph: the chain of node kinds from
+        `start` back to `target`, or None."""
+        seen = {id(start)}
+        stack = [(start, [type(start).__name__])]
+        while stack:
+            node, chain = stack.pop()
+            for nxt in self._waits_on(node):
+                if nxt is target:
+                    return chain + [type(nxt).__name__]
+                if id(nxt) in seen or len(seen) > 5000:
+                    continue
+                seen.add(id(nxt))
+                stack.append((nxt, chain + [type(nxt).__name__]))
+        return None
+
+    def _abort_pairs_on(self, owner, site):
+        """Drop `owner`'s preparation pair(s) touching `site` -- the
+        racing copy of a frame-parked rotation or of a stalled gadget,
+        speculative by construction: the same statements as
+        _clear_preparing for one pair, in_prep kept so the owner re-arms
+        (STALL_RELEASE would do the same 200 cycles later)."""
+        for a, corner in list(owner.preparing):
+            if a is not site and corner is not site:
+                continue
+            a.remove(owner)
+            a.set_free_after(self.t)
+            if corner is not None:
+                corner.remove(owner, a)
+            owner.preparing.remove((a, corner))
+            owner.prep_ready.pop((a, corner), None)
+            self._record(a, self.t, self.t, "prep_trunc", -1)
+            self._push_time(self.t)
+
+    def _break_cycle(self, gad, site, chain):
+        """`site`'s head claim waits on gad's own fold: drop a speculative
+        preparation claim at the head, leave the (stuck) CNOT claims in
+        place and let gad's claim go in front of them (_host_candidates
+        offers the site, _process_prep pushes to the front)."""
+        head = site.top()
+        kind = type(head).__name__
+        # decide before touching anything: behind the head there may only
+        # be CNOT claims (a preparation claim is only ever pushed on an
+        # empty queue, so this never refuses; the guard keeps a refusal
+        # from leaving a half-done break)
+        if any(o is not head and not isinstance(o, Cnot) for o, _ in site.queue):
+            return False
+        if isinstance(head, (Rz, HostGadget)):
+            self._abort_pairs_on(head, site)
+            if any(not isinstance(o, Cnot) for o, _ in site.queue):
+                return False
+        self._jump_site = site
+        self.stats["cycle_breaks"] += 1
+        self.cycle_log.append((self.t, gad.gid, (site.row, site.col), kind,
+                               chain))
+        return True
+
+    def _detect(self, gad):
+        """For a gadget whose host is free, in ladder or tail: only when
+        it has NO usable site, look for a cycle through it. The parked
+        owner typically re-claims the same site at once, so a break
+        repeats once per rung until the fold (cycle_breaks counts rungs,
+        not deadlocks)."""
+        host = gad.host
+        if gad.phase == "ladder":
+            if gad.bit is not None or gad.preparing or not gad.in_prep:
+                return
+            if self._host_candidates(host, gad.z_vertical):
+                return
+            sites = self._zsites(gad)
+        else:                              # tail: any neighbour
+            sites = [a for rc in ((host.row, host.col + 1),
+                                  (host.row + 1, host.col),
+                                  (host.row - 1, host.col),
+                                  (host.row, host.col - 1))
+                     if (a := self._anc(*rc)) is not None]
+            if any(a.top() is None and a.busy_until() <= self.t + EPS
+                   for a in sites):
+                return
+        self.stats["cycle_checks"] += 1
+        for s in sites:
+            head = s.top()
+            if head is None or s.busy_until() > self.t + EPS:
+                continue
+            chain = self._reaches(head, gad)
+            if chain is not None and self._break_cycle(gad, s, chain):
+                return
+
     def _process_gadget(self, gad):
+        self._jump_site = None
+        if gad.phase in ("ladder", "tail") \
+                and gad.host.busy_until() <= self.t + EPS:
+            self._detect(gad)
+        try:
+            self._process_gadget_body(gad)
+        finally:
+            self._jump_site = None
+
+    def _process_gadget_body(self, gad):
         host = gad.host
         if gad.phase == "open":
             if host.busy_until() > self.t + EPS:
@@ -1327,12 +1789,14 @@ class Engine:
             # the tail is a 2-cycle Clifford: like the data-anchored
             # enumeration's Clifford case, EITHER boundary's direct
             # neighbour works (the 2 cycles cover the bend), so it is
-            # not restricted to the Z axis
+            # not restricted to the Z axis. A neighbour a cycle break
+            # freed (_detect; queued only by stuck CNOT claims) is usable
+            # too: the tail's claim is pushed and removed in this instant.
             cands = [(a, None) for rc in
                      ((host.row, host.col + 1), (host.row + 1, host.col),
                       (host.row - 1, host.col), (host.row, host.col - 1))
                      if (a := self._anc(*rc)) is not None
-                     and a.top() is None
+                     and (a.top() is None or a is self._jump_site)
                      and a.busy_until() <= self.t + EPS]
             if not cands:
                 gad.stall_steps += 1
@@ -1509,17 +1973,27 @@ class Engine:
 
 
 def simulate(num_qubits, gates, seed=0, d=3, p=1e-3, host_cap=None,
-             record_events=False, host_strategy="hybrid", extra_ancilla=0):
-    """host_strategy 'hybrid' (this engine, n + k architecture) or
-    'old_hybrid' (engine_old_hybrid.py, the pre-2026-10-08 layout, where
-    extra_ancilla is its extra_slots)."""
+             record_events=False, host_strategy="hybrid", extra_ancilla=0,
+             fuse=True):
+    """host_strategy 'hybrid' (this engine, n + k architecture),
+    'hybrid_20261008' (engine_hybrid_20261008.py, the n + k engine before
+    the 2026-10-26 merge: full host footprint, no fusion, no cycle
+    detection) or 'old_hybrid' (engine_old_hybrid.py, the pre-2026-10-08
+    layout, where extra_ancilla is its extra_slots). `fuse=False` turns
+    the ZZ-fusion pass off."""
     if host_strategy == "old_hybrid":
         from teleportation.PBCModel.engine_old_hybrid import simulate as old
         return old(num_qubits, gates, seed=seed, d=d, p=p,
                    host_cap=host_cap, record_events=record_events,
                    host_strategy="old_hybrid", extra_slots=extra_ancilla)
+    if host_strategy == "hybrid_20261008":
+        from teleportation.PBCModel.engine_hybrid_20261008 import simulate as prev
+        return prev(num_qubits, gates, seed=seed, d=d, p=p,
+                    host_cap=host_cap, record_events=record_events,
+                    host_strategy="hybrid", extra_ancilla=extra_ancilla)
     eng = Engine(num_qubits, gates, d=d, p=p, seed=seed,
                  host_cap=host_cap, record_events=record_events,
-                 host_strategy=host_strategy, extra_ancilla=extra_ancilla)
+                 host_strategy=host_strategy, extra_ancilla=extra_ancilla,
+                 fuse=fuse)
     cycles = eng.run()
     return eng, cycles

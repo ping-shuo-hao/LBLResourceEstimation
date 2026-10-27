@@ -160,14 +160,15 @@ def f4():
         for sB in (0, 1):
             # A fails TWICE (0.3 -> 0.6 -> 1.2, all non-Clifford), so its
             # fold lands well after B's rung bit publishes: B must stall.
-            # Completion-order coins (re-probed 2026-10-08 after the
-            # L-hop fix; all x' = 0 so labels equal raw fold bits):
-            # m0A@1, m0B@4, (sA1,xA1)@5, (sA2,xA2)@6, (sB,xB)@8,
-            # (sA3=benign,xA3)@9, mA@10, [(sB2,xB2)@11 if correction],
-            # mB at B's fold end.
+            # Completion-order coins (re-probed 2026-10-26 after the light
+            # host footprint: 1-cycle ZZ rungs only, so A's rungs end at
+            # 4, 6, 8; all x' = 0 so labels equal raw fold bits):
+            # m0A@1, (sA1,xA1)@4, m0B@4 (A before B at equal times),
+            # (sA2,xA2)@6, (sB,xB)@7, (sA3=benign,xA3)@8, mA@9,
+            # [(sB2,xB2)@10 if correction], mB at B's fold end.
             m0A, m0B = 0, 0
             corr = (sB ^ m0B ^ mA) != 0
-            coins = [m0A, m0B, 1, 0, 1, 0, sB, 0, m0A, 0, mA] \
+            coins = [m0A, 1, 0, m0B, 1, 0, sB, 0, m0A, 0, mA] \
                 + ([sB ^ 1, 0] if corr else []) + [0]
             eng = chain_engine()
             eng.force_coins(iter(coins))

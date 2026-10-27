@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libConfig.a CMakeFiles/Config.dir/Config.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libConfig.a

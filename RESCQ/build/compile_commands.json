@@ -1,0 +1,56 @@
+[
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -I\"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ\" -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/sim.dir/simulator/main.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/main.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/main.cpp",
+  "output": "CMakeFiles/sim.dir/simulator/main.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/LogicalQubit.dir/LogicalQubit.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/LogicalQubit.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/LogicalQubit.cpp",
+  "output": "simulator/CMakeFiles/LogicalQubit.dir/LogicalQubit.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/Gate.dir/Gate.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/Gate.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/Gate.cpp",
+  "output": "simulator/CMakeFiles/Gate.dir/Gate.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/BaseStarArchitecture.dir/BaseStarArchitecture.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/BaseStarArchitecture.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/BaseStarArchitecture.cpp",
+  "output": "simulator/CMakeFiles/BaseStarArchitecture.dir/BaseStarArchitecture.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/StaticStarArchitecture.dir/StaticStarArchitecture.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/StaticStarArchitecture.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/StaticStarArchitecture.cpp",
+  "output": "simulator/CMakeFiles/StaticStarArchitecture.dir/StaticStarArchitecture.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/AutoBraidStarArchitecture.dir/AutoBraidStarArchitecture.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/AutoBraidStarArchitecture.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/AutoBraidStarArchitecture.cpp",
+  "output": "simulator/CMakeFiles/AutoBraidStarArchitecture.dir/AutoBraidStarArchitecture.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -I\"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ\" -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/DynamicStarArchitecture.dir/DynamicStarArchitecture.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/DynamicStarArchitecture.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/DynamicStarArchitecture.cpp",
+  "output": "simulator/CMakeFiles/DynamicStarArchitecture.dir/DynamicStarArchitecture.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/Config.dir/Config.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/Config.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/Config.cpp",
+  "output": "simulator/CMakeFiles/Config.dir/Config.cpp.o"
+},
+{
+  "directory": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator",
+  "command": "/Library/Developer/CommandLineTools/usr/bin/c++  -I/opt/homebrew/include -I\"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ\" -nostdinc++ -isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1 -O3 -DNDEBUG -std=gnu++17 -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.sdk -Wall -Wextra -pedantic -Ofast -g -o CMakeFiles/main.dir/main.cpp.o -c \"/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/main.cpp\"",
+  "file": "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/simulator/main.cpp",
+  "output": "simulator/CMakeFiles/main.dir/main.cpp.o"
+}
+]

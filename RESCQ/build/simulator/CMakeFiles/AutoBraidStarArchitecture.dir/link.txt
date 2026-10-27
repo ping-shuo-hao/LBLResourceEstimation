@@ -1,0 +1,2 @@
+/Library/Developer/CommandLineTools/usr/bin/ar qc libAutoBraidStarArchitecture.a CMakeFiles/AutoBraidStarArchitecture.dir/AutoBraidStarArchitecture.cpp.o
+/Library/Developer/CommandLineTools/usr/bin/ranlib libAutoBraidStarArchitecture.a

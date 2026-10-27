@@ -1,0 +1,71 @@
+10-23 19:10:32 start arms=['A0'] workers=6 seeds=1000 code=/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/teleportation/GateModel/Design/results/volume_variants/code_A0
+10-23 19:10:33 teleportation_n3 n=3 k=[1, 3, 6, 12] done [0.0 min]
+10-23 19:10:37 fredkin_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-23 19:10:41 toffoli_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-23 19:10:48 qpeexact_4 n=4 k=[1, 2, 4, 8, 16] done [0.1 min]
+10-23 19:10:58 modular_adder_4 n=4 k=[1, 2, 4, 8, 16] done [0.2 min]
+10-23 19:11:06 wstate_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-23 19:11:20 simon_n6 n=5 k=[1, 2, 5, 10, 20] done [0.2 min]
+10-23 19:11:27 qaoa_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-23 19:11:59 draper_qft_adder_6 n=6 k=[1, 3, 6, 12, 24] done [0.5 min]
+10-23 19:12:30 qft_5 n=5 k=[1, 2, 5, 10, 20] done [0.5 min]
+10-23 19:13:13 qpeexact_6 n=6 k=[1, 3, 6, 12, 24] done [0.7 min]
+10-23 19:14:04 multiply_n13 n=13 k=[3, 6, 13, 26, 52] done [0.8 min]
+10-23 19:15:21 basis_test_n4 n=4 k=[1, 2, 4, 8, 16] done [1.3 min]
+10-23 19:16:27 qaoa_6 n=6 k=[1, 3, 6, 12, 24] done [1.1 min]
+10-23 19:18:17 full_adder_10 n=10 k=[2, 5, 10, 20, 40] done [1.8 min]
+10-23 19:19:47 vqe_uccsd_n4 n=4 k=[1, 2, 4, 8, 16] done [1.5 min]
+10-23 19:21:34 pea_n5 n=5 k=[1, 2, 5, 10, 20] done [1.8 min]
+10-23 19:22:58 vqe_su2_4 n=4 k=[1, 2, 4, 8, 16] done [1.4 min]
+10-23 19:24:46 adder_n10 n=10 k=[2, 5, 10, 20, 40] done [1.8 min]
+10-23 19:26:47 qpe_n9 n=9 k=[2, 4, 9, 18, 36] done [2.0 min]
+10-23 19:28:50 qft_8 n=8 k=[2, 4, 8, 16, 32] done [2.0 min]
+10-23 19:30:47 vqe_two_local_8 n=8 k=[2, 4, 8, 16, 32] done [2.0 min]
+10-23 19:33:02 sat_n7 n=7 k=[1, 3, 7, 14, 28] done [2.3 min]
+10-23 19:36:14 vqe_su2_8 n=8 k=[2, 4, 8, 16, 32] done [3.2 min]
+10-23 19:40:19 ising_n26 n=26 k=[6, 13, 26, 52, 104] done [4.1 min]
+10-23 19:45:34 bigadder_n18 n=18 k=[4, 9, 18, 36, 72] done [5.2 min]
+10-23 19:50:42 swap_test_n25 n=25 k=[6, 12, 25, 50, 100] done [5.1 min]
+10-23 19:55:12 qft_10 n=10 k=[2, 5, 10, 20, 40] done [4.5 min]
+10-23 20:01:47 qram_n20 n=20 k=[5, 10, 20, 40, 80] done [6.6 min]
+10-23 20:15:22 qf21_n15 n=15 k=[3, 7, 15, 30, 60] done [13.6 min]
+10-23 20:33:29 multiplier_n15 n=15 k=[3, 7, 15, 30, 60] done [18.1 min]
+10-23 21:07:17 sat_n11 n=11 k=[2, 5, 11, 22, 44] done [33.8 min]
+10-23 21:34:56 ising_n10 n=10 k=[2, 5, 10, 20, 40] done [27.6 min]
+10-23 22:31:33 qft_n18 n=18 k=[4, 9, 18, 36, 72] done [56.6 min]
+
+circuit                n          A0 Vmin@k   
+qpeexact_4             4        209.8@8       
+vqe_su2_4              4        982.0@4       
+modular_adder_4        4        252.0@1       
+draper_qft_adder_6     6        702.7@6       
+qft_5                  5        624.9@5       
+qpeexact_6             6        826.4@6       
+qaoa_6                 6        994.0@6       
+qft_8                  8       1855.2@16      
+vqe_su2_8              8       2064.7@8       
+vqe_two_local_8        8       1638.8@4       
+full_adder_10         10       1909.0@5       
+qft_10                10       3021.5@20      
+qaoa_n3                3        217.2@3       
+fredkin_n3             3        119.9@3       
+toffoli_n3             3        130.0@3       
+teleportation_n3       3         36.1@1       
+wstate_n3              3        241.0@3       
+basis_test_n4          4        938.7@2       
+vqe_uccsd_n4           4       1287.8@4       
+pea_n5                 5       1400.8@10      
+simon_n6               5        357.9@5       
+sat_n7                 7       1581.5@7       
+qpe_n9                 9       1966.4@9       
+ising_n10             10       7256.6@10      
+adder_n10             10       1912.8@5       
+sat_n11               11       9011.4@11      
+multiply_n13          13       1188.0@13      
+multiplier_n15        15       7182.1@7       
+qf21_n15              15       7238.1@15      
+qft_n18               18      13497.9@36      
+bigadder_n18          18       4664.7@9       
+qram_n20              20       4864.1@10      
+swap_test_n25         25       4662.6@12      
+ising_n26             26       3517.6@26      

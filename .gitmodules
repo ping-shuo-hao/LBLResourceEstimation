@@ -1,0 +1,3 @@
+[submodule "PureMagic"]
+	path = PureMagic
+	url = https://github.com/BQSKit/PureMagic.git

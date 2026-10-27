@@ -1,10 +1,7 @@
-attrs==26.1.0
-azure-quantum==3.10.0
-cirq-core==1.6.1
-networkx==3.6.1
+# Python dependencies of the simulators (teleportation/), pinned to the
+# versions the results were produced with. The C++ baseline additionally
+# needs a C++17 compiler, CMake and Boost (see RESCQ/README.md).
 numpy==2.4.6
-qdk==1.29.1
-qiskit==2.3.0
-qiskit-aer==0.17.2
-qualtran==0.7.0
-sympy==1.14.0
+matplotlib==3.11.0
+networkx==3.6.1
+scipy==1.18.0

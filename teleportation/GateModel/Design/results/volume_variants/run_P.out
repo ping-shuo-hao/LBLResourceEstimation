@@ -1,0 +1,82 @@
+10-24 00:42:33 start arms=['P', 'Pf'] workers=7 seeds=1000 code=/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/teleportation/GateModel/Design/results/volume_variants/code_P
+10-24 00:42:36 teleportation_n3 n=3 k=[1, 3, 6, 12] done [0.0 min]
+10-24 00:42:44 fredkin_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-24 00:42:53 toffoli_n3 n=3 k=[1, 3, 6, 12] done [0.1 min]
+10-24 00:43:08 qpeexact_4 n=4 k=[1, 2, 4, 8, 16] done [0.2 min]
+10-24 00:43:31 modular_adder_4 n=4 k=[1, 2, 4, 8, 16] done [0.4 min]
+10-24 00:43:51 wstate_n3 n=3 k=[1, 3, 6, 12] done [0.3 min]
+10-24 00:44:22 simon_n6 n=5 k=[1, 2, 5, 10, 20] done [0.5 min]
+10-24 00:44:38 qaoa_n3 n=3 k=[1, 3, 6, 12] done [0.3 min]
+10-24 00:45:43 draper_qft_adder_6 n=6 k=[1, 3, 6, 12, 24] done [1.1 min]
+10-24 00:46:42 qft_5 n=5 k=[1, 2, 5, 10, 20] done [1.0 min]
+10-24 00:48:04 qpeexact_6 n=6 k=[1, 3, 6, 12, 24] done [1.4 min]
+10-24 00:49:48 multiply_n13 n=13 k=[3, 6, 13, 26, 52] done [1.7 min]
+10-24 00:52:15 basis_test_n4 n=4 k=[1, 2, 4, 8, 16] done [2.4 min]
+10-24 00:54:20 qaoa_6 n=6 k=[1, 3, 6, 12, 24] done [2.1 min]
+10-24 00:58:20 full_adder_10 n=10 k=[2, 5, 10, 20, 40] done [4.0 min]
+10-24 01:01:41 vqe_uccsd_n4 n=4 k=[1, 2, 4, 8, 16] done [3.3 min]
+10-24 01:05:04 pea_n5 n=5 k=[1, 2, 5, 10, 20] done [3.4 min]
+10-24 01:07:39 vqe_su2_4 n=4 k=[1, 2, 4, 8, 16] done [2.6 min]
+10-24 01:11:36 adder_n10 n=10 k=[2, 5, 10, 20, 40] done [4.0 min]
+10-24 01:15:45 qpe_n9 n=9 k=[2, 4, 9, 18, 36] done [4.1 min]
+10-24 01:19:30 qft_8 n=8 k=[2, 4, 8, 16, 32] done [3.8 min]
+10-24 01:23:28 vqe_two_local_8 n=8 k=[2, 4, 8, 16, 32] done [4.0 min]
+10-24 01:27:56 sat_n7 n=7 k=[1, 3, 7, 14, 28] done [4.5 min]
+10-24 01:33:48 vqe_su2_8 n=8 k=[2, 4, 8, 16, 32] done [5.9 min]
+10-24 01:41:20 ising_n26 n=26 k=[6, 13, 26, 52, 104] done [7.5 min]
+10-24 01:52:55 bigadder_n18 n=18 k=[4, 9, 18, 36, 72] done [11.6 min]
+10-24 02:04:03 swap_test_n25 n=25 k=[6, 12, 25, 50, 100] done [11.1 min]
+10-24 02:11:56 qft_10 n=10 k=[2, 5, 10, 20, 40] done [7.9 min]
+10-24 02:25:18 qram_n20 n=20 k=[5, 10, 20, 40, 80] done [13.4 min]
+10-24 02:50:42 qf21_n15 n=15 k=[3, 7, 15, 30, 60] done [25.4 min]
+10-24 03:24:19 multiplier_n15 n=15 k=[3, 7, 15, 30, 60] done [33.6 min]
+10-24 04:25:51 sat_n11 n=11 k=[2, 5, 11, 22, 44] done [61.5 min]
+10-24 05:12:52 ising_n10 n=10 k=[2, 5, 10, 20, 40] done [47.0 min]
+10-24 06:43:59 qft_n18 n=18 k=[4, 9, 18, 36, 72] done [91.1 min]
+
+circuit                n           P Vmin@k          Pf Vmin@k      P dV%   Pf dV%
+qpeexact_4             4        206.4@2            207.4@2          +0.00    +0.00
+vqe_su2_4              4        982.0@4            982.0@4          +0.00    +0.00
+modular_adder_4        4        252.0@1            252.0@1          +0.00    +0.00
+draper_qft_adder_6     6        701.4@6            716.7@6          +0.00    +0.00
+qft_5                  5        623.1@5            627.5@5          +0.00    +0.00
+qpeexact_6             6        825.9@6            833.2@6          +0.00    +0.00
+qaoa_6                 6        994.0@6            994.0@6          +0.00    +0.00
+qft_8                  8       1858.5@16          1851.4@16         +0.00    +0.00
+vqe_su2_8              8       2064.7@8           2064.7@8          +0.00    +0.00
+vqe_two_local_8        8       1638.8@4           1638.8@4          +0.00    +0.00
+full_adder_10         10       1909.2@5           1933.6@5          +0.00    +0.00
+qft_10                10       3019.7@20          3010.7@20         +0.00    +0.00
+qaoa_n3                3        217.2@3            217.2@3          +0.00    +0.00
+fredkin_n3             3        119.9@3            124.7@3          +0.00    +0.00
+toffoli_n3             3        129.5@3            132.0@3          +0.00    +0.00
+teleportation_n3       3         36.1@1             36.1@1          +0.00    +0.00
+wstate_n3              3        241.0@3            242.2@3          +0.00    +0.00
+basis_test_n4          4        928.4@2            926.2@2          +0.00    +0.00
+vqe_uccsd_n4           4       1287.8@4           1287.8@4          +0.00    +0.00
+pea_n5                 5       1399.7@10          1400.6@10         +0.00    +0.00
+simon_n6               5        357.9@5            360.6@5          +0.00    +0.00
+sat_n7                 7       1578.5@7           1589.7@7          +0.00    +0.00
+qpe_n9                 9       1964.7@9           2001.1@9          +0.00    +0.00
+ising_n10             10       7104.7@10          7086.4@10         +0.00    +0.00
+adder_n10             10       1913.0@5           1937.5@5          +0.00    +0.00
+sat_n11               11       9010.7@11          9011.3@11         +0.00    +0.00
+multiply_n13          13       1187.9@13          1189.9@13         +0.00    +0.00
+multiplier_n15        15       7149.1@7           7227.0@7          +0.00    +0.00
+qf21_n15              15       7240.0@15          7253.2@15         +0.00    +0.00
+qft_n18               18      13478.1@36         13471.9@36         +0.00    +0.00
+bigadder_n18          18       4661.4@9           4671.2@9          +0.00    +0.00
+qram_n20              20       4854.3@10          4877.9@10         +0.00    +0.00
+swap_test_n25         25       4663.5@12          4669.5@12         +0.00    +0.00
+ising_n26             26       3462.3@26          3445.7@26         +0.00    +0.00
+Traceback (most recent call last):
+  File "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/teleportation/GateModel/Design/volume_variants_experiment.py", line 294, in <module>
+    main()
+    ~~~~^^
+  File "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/teleportation/GateModel/Design/volume_variants_experiment.py", line 286, in main
+    summarize(arms, a.seeds)
+    ~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/teleportation/GateModel/Design/volume_variants_experiment.py", line 210, in summarize
+    d = [r["arms"][a]["dv_min_pct"] for r in rows.values()]
+         ~~~~~~~~~~~~^^^^^^^^^^^^^^
+KeyError: 'dv_min_pct'

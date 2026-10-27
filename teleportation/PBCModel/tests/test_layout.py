@@ -202,23 +202,23 @@ class Checked(Engine):
     redirected = 0
 
     def _ref_footprint(self, host, zv):
+        # light footprint (2026-10-26): the host's two on-grid Z-side
+        # neighbours and nothing else (no L tier for hosts)
         r, c = host.row, host.col
         zn = [(r - 1, c), (r + 1, c)] if zv else [(r, c - 1), (r, c + 1)]
-        xn = [(r, c - 1), (r, c + 1)] if zv else [(r - 1, c), (r + 1, c)]
         bus = {rc for rc, t in self.tiles.items() if t.kind == "anc"}
-        out = {rc for rc in zn if rc in bus}
-        for x in xn:
-            if x in bus:
-                out.add(x)
-                # L sites: the bus tiles diagonal to the host that touch
-                # this corner (RESCQ's right-angle hop)
-                for dr in (-1, 1):
-                    for dc in (-1, 1):
-                        site = (r + dr, c + dc)
-                        if site in bus and abs(site[0] - x[0]) \
-                                + abs(site[1] - x[1]) == 1:
-                            out.add(site)
-        return out
+        return {rc for rc in zn if rc in bus}
+
+    def _ref_traffic(self, cand, zv):
+        # least-busy host (2026-10-26): busy time of the candidate's
+        # footprint over the last 100 cycles, from the tiles' own records
+        tot = 0.0
+        for rc in self._ref_footprint(cand, zv):
+            for s, e in self.tiles[rc].busy:
+                lo, hi = max(s, self.t - 100.0), min(e, self.t)
+                if hi > lo:
+                    tot += hi - lo
+        return round(tot, 9)
 
     def _ref_cut(self, cand, zv):
         bus = {rc for rc, t in self.tiles.items() if t.kind == "anc"}
@@ -291,6 +291,7 @@ class Checked(Engine):
         if len(cands) > 1:
             Checked.nontrivial += 1
             want = min(cands, key=lambda f: (self._ref_cut(f[0], f[2]),
+                                             self._ref_traffic(f[0], f[2]),
                                              depth[f[1]], self.host_index[f[0]]))
             nearest = min(cands, key=lambda f: (depth[f[1]],
                                                 self.host_index[f[0]]))
@@ -317,10 +318,10 @@ def l4():
                 CASES += 1
     assert Checked.nontrivial > 0 and Checked.redirected > 0, \
         (Checked.decisions, Checked.nontrivial, Checked.redirected)
-    print(f"  L4 host rule matches an independent implementation on "
-          f"{Checked.decisions} grants ({Checked.nontrivial} with a "
-          f"choice, {Checked.redirected} steered away from the nearest "
-          f"host to keep others reachable): ok")
+    print(f"  L4 host rule (cut-off, footprint traffic, corridor, index) "
+          f"matches an independent implementation on {Checked.decisions} "
+          f"grants ({Checked.nontrivial} with a choice, {Checked.redirected} "
+          f"steered away from the nearest host): ok")
 
 
 def l5():
@@ -339,13 +340,17 @@ def l5():
                         by_gid.setdefault(gid, []).append((r, c, s, e))
                 gad_of = {g.gid: g for g in eng.gadgets}
                 assert set(by_gid) == set(gad_of)
+                # a fused triple's open (2026-10-26) merges BOTH data tiles
+                # with the host over the union of their corridors
+                fused = {g2 for _, _, g2 in getattr(eng, "fused_done", [])}
                 for gid, evs in by_gid.items():
                     assert len({s for _, _, s, _ in evs}) == 1
                     assert all(abs(e - s - 1.0) < 1e-9 for _, _, s, e in evs)
                     tiles = {(r, c) for r, c, _, _ in evs}
                     host = gad_of[gid].host
                     assert kinds[(host.row, host.col)] == "host"
-                    assert len(tiles & data) == 1
+                    assert len(tiles & data) == (2 if gid in fused else 1), \
+                        (p.name, gid, tiles & data)
                     corridor = tiles - data - {(host.row, host.col)}
                     assert all(kinds[rc] == "anc" for rc in corridor)
                     start = next(iter(tiles & data))
@@ -469,8 +474,12 @@ def l8():
                     checked += 1
             CASES += 1
     assert checked > 50, checked
-    assert n_l > 10, f"L rungs never exercised ({n_l})"
-    print(f"  L8 orientation audit ({checked} rungs, {n_l} of them L): ok")
+    # light footprint (2026-10-26): a host races only on its two Z-side
+    # sites, so no host rung is ever an L rung (the data-anchored
+    # standard path keeps its L tier, checked in L9)
+    assert n_l == 0, f"host L rungs under the light footprint ({n_l})"
+    print(f"  L8 orientation audit ({checked} rungs, all 1-cycle ZZ on the "
+          f"host's Z axis): ok")
 
 
 def l9():
@@ -521,17 +530,20 @@ def l9():
             t.rotated = False
         for h in eng.host_tiles:
             for zv in (False, True):
-                want = ref(h.row, h.col, zv, True)
+                # light footprint (2026-10-26): a host offers exactly its
+                # two on-grid Z-side neighbours, and that is its whole
+                # footprint (no L tier for hosts)
+                zn = ([(h.row - 1, h.col), (h.row + 1, h.col)] if zv
+                      else [(h.row, h.col - 1), (h.row, h.col + 1)])
+                want = {(rc, None) for rc in zn if rc in bus}
                 assert want and got(eng._host_candidates(h, zv)) == want, \
                     (n, k, (h.row, h.col), zv)
-                tiles = ({rc for rc, _ in want}
-                         | {cn for _, cn in want if cn is not None})
-                assert tiles == eng._host_footprint(h, zv), \
+                assert {rc for rc, _ in want} == eng._host_footprint(h, zv), \
                     (n, k, (h.row, h.col), zv)
-                n_l += sum(cn is not None for _, cn in want)
                 CASES += 1
     assert n_l > 100, n_l
-    print(f"  L9 candidate enumeration = RESCQ's rule ({n_l} L pairs): ok")
+    print(f"  L9 candidate enumeration = RESCQ's rule on the data ({n_l} L "
+          f"pairs), Z-side only on the hosts: ok")
 
 
 def main():

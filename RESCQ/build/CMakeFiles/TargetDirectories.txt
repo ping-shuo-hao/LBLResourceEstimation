@@ -1,0 +1,15 @@
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/CMakeFiles/sim.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/CMakeFiles/edit_cache.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/CMakeFiles/rebuild_cache.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/dsu.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/LogicalQubit.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/Gate.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/BaseStarArchitecture.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/StaticStarArchitecture.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/AutoBraidStarArchitecture.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/DynamicStarArchitecture.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/StarArchitecture.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/Config.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/main.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/edit_cache.dir
+/Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/RESCQ/build/simulator/CMakeFiles/rebuild_cache.dir

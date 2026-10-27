@@ -1,0 +1,678 @@
+# PBCModel — RESCQ + parallel correction
+
+A simulator of **parallel correction** on RESCQ's lattice-surgery
+scheduler: a general Rz is rewritten as `cx_open(q, h); rz θ h;
+mx_fold(h)` so its repeat-until-success ladder and frame-gated
+correction run on a parked **host** patch while the data qubit proceeds
+to its successors. RESCQ itself is only *executed*, never modified.
+
+Two simulators are compared on the same chip:
+
+* **C++ baseline** (`baseline/`) — RESCQ's own scheduler, compiled from
+  RESCQ's sources with two changes: the Clifford correction of a failed
+  dyadic injection is executed and billed, and the grid can be sized
+  for n + k qubits (`extra_ancilla = k`).
+* **hybrid** (`engine.py`) — a Python re-implementation of RESCQ's
+  scheduling core plus the relocation gadget and a host-selection
+  policy. It has no baseline mode.
+
+**Architecture (n + k).** Both run on RESCQ's grid for n + k qubits,
+where n is the circuit's qubit count and k = `extra_ancilla`. The C++
+baseline puts the n data qubits at RESCQ's usual positions and leaves
+the k extra positions as dead patches whose bus tiles route; hybrid
+puts the data in a centre-out region and uses the k extra positions as
+hosts. With k = 0 both chips are exactly RESCQ's chip for n qubits.
+
+## File structure
+
+```
+PBCModel/
+  engine.py                 the event-driven simulator: Tile (busy
+                            intervals + claim queue), Rz/Cnot/HostGadget,
+                            Engine (n + k layout, MST routing, racing
+                            preps, relocation gadget, frame tracking,
+                            host selection), simulate()
+  engine_old_hybrid.py      the preserved pre-redesign engine, strategy
+                            'old_hybrid' (slot layout; see "Host
+                            selection"), reachable through simulate()
+  circuits.py               circuit I/O: load_rescq_circuit (RESCQ text
+                            format), load_qasm_circuit (OpenQASM 2
+                            subset -> engine gate list),
+                            write_rescq_circuit (RESCQ format for the
+                            binaries), supermarq_circuits() and
+                            mqt_circuits() benchmark sets,
+                            to_gatenodes() bridge to compile_frames
+  baseline/                 the C++ baseline: three shadow-patched
+                            translation units linked with RESCQ's
+                            prebuilt objects (see "C++ baseline")
+  baseline_cpp.py           runner: one baseline/sim (or pristine RESCQ)
+                            process per circuit at k = 0, returns
+                            per-seed makespans
+  experiment_ancilla_nk.py  the n + k experiment (see "Experiment")
+  results/                  experiment outputs
+  README.md                 this file
+```
+
+## Input and output formats
+
+### RESCQ circuit format (input)
+
+Read by `load_rescq_circuit` and by the binaries; written by
+`write_rescq_circuit`. Plain text: first token = gate count N, then N
+whitespace-separated records:
+
+```
+rz <qubit:int> <theta:float>  |  h <qubit:int>  |  cx <ctrl:int> <tgt:int>
+```
+
+Parser semantics (identical to the C++ `readGatesFromFile`): an `rz`
+whose angle satisfies |fmod(theta, pi)| < 1e-6 is DROPPED (a Pauli-Z
+power — free in the frame); `num_qubits` = 1 + the maximum qubit index
+over surviving gates; stray `measure` tokens are ignored.
+
+### OpenQASM 2 subset (input)
+
+Read by `load_qasm_circuit` (Clifford+Rz / Clifford+T files):
+
+| QASM | handling |
+|---|---|
+| `qreg name[k]` (several allowed) | registers flattened to one index space in declaration order |
+| `rz(theta) q[i]` | kept as rz |
+| `h`, `cx` | kept |
+| `s / sdg / t / tdg / z` | become rz(+pi/2 / −pi/2 / +pi/4 / −pi/4 / pi) |
+| `swap a,b` | becomes `cx a,b; cx b,a; cx a,b` |
+| `x / y / id` | frame-trivial Paulis: free, dropped |
+| `barrier / measure / creg` | scheduling no-ops, skipped |
+
+After conversion the RESCQ pi-multiple drop and max-index rule apply,
+so the list fed to the binary via `write_rescq_circuit` is the same
+effective circuit the engine runs.
+
+### Engine API
+
+`simulate(num_qubits, gates, seed=0, d=3, p=1e-3, host_cap=None,
+record_events=False, host_strategy="hybrid", extra_ancilla=0) ->
+(engine, cycles)` with `gates` a loader's tuple list.
+
+* `extra_ancilla` = k, the number of extra positions on the n + k chip
+  (any k >= 0; negative k raises). k = 0 is RESCQ's chip with no hosts,
+  so every rotation takes the standard path.
+* `host_cap` bounds the number of simultaneously active hosts;
+  `host_cap=0` forbids relocation.
+* `host_strategy="old_hybrid"` dispatches to `engine_old_hybrid.py`,
+  with `extra_ancilla` passed as its `extra_slots`.
+
+Outputs carried by the returned engine:
+
+* `stats` — duration lists `CNOT / Hadamard / Rz / prepare / open /
+  MX`; counters `relocations`, `stall_steps`, `starved_flags`, and
+  (when they fired) `reroutes`, `route_defer`, `spec_releases`,
+  `open_corridor` (corridor lengths of the openings);
+* `events` (when `record_events`) — one tuple
+  `(row, col, start, end, tag, gid)` per billed tile interval; tags
+  `inject, prep, prep_trunc, cnot, rotate, open, rung, tail, mx`;
+  `prep_trunc` is a zero-length marker meaning "the latest open prep
+  interval on this tile was truncated at this time";
+* `frame_log` — `(t, gid, kind, bit, parity, flag)` with kinds `open`
+  (bit = m0, logged at the open's end), `rung` (bit = s'_k, parity =
+  the frame parity used at commitment; commitment time >= the rung's
+  end), `foldback` (bit = label M, logged at the fold MX's end) and
+  `std` (a standard injection's decision: bit = s, parity = the frame
+  parity used, flag = success iff s xor parity = 0; for the other kinds
+  the flag is always True); plus `resolved` (label -> M) and `realized`
+  (labels of relocated rotations);
+* `meas_record` — the raw measurement record: one entry per physical
+  measurement, published exactly when its interval ends —
+  `(t_end, gid, "m0", m0)`, `(t_end, gid, "rung", s'_k, x'_k)` (joint
+  ZZ outcome + resource MX outcome, drawn together at the rung's end,
+  s' first), `(t_end, gid, "fold", m, M)` with M = m xor (xor of x'_k),
+  and `(t_end, gid, "std", s)` for a standard non-Clifford injection.
+  Outcomes are sampled at these completion events — they do not exist
+  in program state earlier, so early feedforward is impossible by
+  construction; the frame tracker is the sole consumer that turns them
+  into branch decisions and labels;
+* `clifford_ops` — every Clifford correction as an explicit operation
+  with its angle: `(start, end, gid, kind, (row, col), theta)`, one
+  entry per billed correction, over its billed interval and on the tile
+  it acts on. `kind` is `tail` (the gadget's on-host Clifford, on the
+  host tile) or `corr` (the standard path's Clifford residual after a
+  failed dyadic injection, on the data tile). `theta` is signed — see
+  "Clifford correction sign". Circuit Cliffords and Hadamards are not
+  corrections and never appear here.
+
+**Why more output than RESCQ.** The binary emits only `Done in X
+cycles` plus per-operation duration lists: every correction resolves
+inline on the data wire. With relocation, corrections are deferred into
+the Pauli frame, so the engine also exports the teleportation
+measurement record: per relocated rotation, m0 (the ZZ opening
+outcome), every rung outcome with the frame parity used at its
+commitment, and the fold-back label M (whose residue Z^M conditions
+downstream gadgets). A consumer reconstructs the end-of-circuit Pauli
+frame from `compile_frames`' label masks with the `resolved` bits. The
+Clifford corrections are exported as operations because their
+orientation depends on the frame: "a 2-cycle Clifford ran here" cannot
+tell S from S-dagger.
+
+### Clifford correction sign
+
+A failed decision whose doubled angle is Clifford is repaired by a
+deterministic Clifford — the gadget's on-host tail, or the standard
+path's residual on the data. A correction has no measurement outcome
+that could absorb a sign, so the engine states the operator explicitly
+in `clifford_ops`. theta_stored is the doubled angle at that point,
+always an odd multiple of pi/2, so the two signs are different gates
+(S vs S-dagger).
+
+**The rule: flip the angle iff the X-frame bit of the patch the
+Clifford acts on is 1.** A patch carrying an X^x byproduct turns a
+physical Rz(phi) into the logical Rz((−1)^x · phi), because
+X Rz(phi) X = Rz(−phi); so the logical Rz(theta_stored) needs the
+physical Rz((−1)^x · theta_stored). Z-type frame bits commute with Rz
+and never flip anything.
+
+| correction | acts on | X-frame bit x of that patch | executed operator |
+|---|---|---|---|
+| standard residual | data | f | Rz((−1)^f · theta_stored) |
+| gadget tail | host | m0 xor f | Rz((−1)^(m0 xor f) · theta_stored) |
+
+* **Data: x = f**, the effective-frame parity the failing decision
+  used — the parity of the resolved labels in the rotation's criterion
+  set restricted to relocated rotations. A label is in the criterion
+  set exactly when its Z^M residue has propagated to an X on this wire
+  (`compile_frames`: crit = {labels whose mask has `x[q]` set}), so f
+  is the data wire's tracked X-frame bit.
+* **Host: x = m0 xor f.** The ZZ opening with outcome m0 leaves
+  Z_h = (−1)^m0 · Z_q: the host is a copy of the data's Z value XOR
+  m0, i.e. it carries its own X^m0 byproduct, and the data's X^f
+  carries into the copy.
+
+Consequences of the same rule:
+
+* The x'_k bits never enter the sign: each resource MX leaves a
+  Z^(x'_k) on the host — a Z-type bit, which only feeds the label
+  M = m xor (xor of x'_k).
+* The branch decisions use the same principle: a rung terminates iff
+  `s'_k xor m0 xor f == 0` (its outcome read against the host's X-frame
+  bit), a standard injection succeeds iff `s xor f == 0` (against the
+  data's). A failure therefore means s xor x = 1, so the sign can
+  equally be read off the failing outcome alone: −(−1)^s · theta_stored.
+* The t-like annotation's `sign` from `compile_frames` is not used: it
+  ignores the X-frame bit, and for odd `cliff_k` angles (e.g. −3pi/4)
+  it is wrong even when the bit is 0.
+
+**In the code.**
+
+* Gadget tail: every rung commitment in `_process_gadget` stores the
+  frame parity it used in `HostGadget.fpar`; the tail block appends
+  `(start, end, gid, "tail", (host row, host col), theta)` with
+  theta = −gad.theta if `gad.m0 xor gad.fpar` else gad.theta.
+* Standard residual: a failed decision in `_decide_std` stores its
+  frame parity in `Rz.corr_par`; when `_execute_rz` executes the
+  Clifford residual it appends `(start, end, gid, "corr", (data row,
+  data col), theta)` with theta = −g.theta if `corr_par` else g.theta,
+  taken before the angle is doubled. Circuit Cliffords and Hadamards
+  have `corr_par = None` and record nothing.
+* Only the record is signed. `gad.theta` and `g.theta` stay unsigned,
+  because later rungs inject them. The sign never reaches the
+  schedule: every theta-dependent branch goes through the
+  sign-symmetric Clifford check (`is_non_clifford`), and the tail and
+  residual billing never read theta.
+* With `host_cap=0` nothing relocates, so there is no m0 and f ≡ 0;
+  the C++ baseline is in the same situation.
+
+**Frame completeness (not modelled).** The rule is only as good as the
+tracked X-frame bit, and the code tracks only the fold labels of
+relocated rotations: (1) the loaders drop circuit Paulis (`x`, `y`,
+`z`, rz(k·pi)) without adding them to the frame, so a dropped X that
+reaches a rotation is a missing X-frame bit; (2) a standard injection
+is modelled with one outcome s and no data byproduct (the CX/MZ form)
+— a ZZ merge plus a resource MX would leave a Z^x on the data that a
+later Hadamard turns into a missing X-frame bit. Neither changes
+timing; both affect the recorded operators.
+
+## Algorithms
+
+### Physical architecture (layout)
+
+RESCQ derives the tile grid from the qubit count alone (main.cpp,
+compression factor 0): data positions form a near-square —
+`per_row = ceil(sqrt(num_qubits))` rows of `per_col =
+ceil(num_qubits/per_row)` positions each (RESCQ's variable names are
+transposed) — and the physical grid doubles both dimensions
+(`2·per_row x 2·per_col` tiles). Position (i, j), numbered row-major,
+is the patch at tile (2i+1, 2j); every other tile is a bus (ancilla
+lane) tile. The lanes are one connected fabric used for everything:
+CNOT merge paths (via the busy-weighted MST), magic-state generation
+(racing preps adjacent to the consumer) and injections — there is no
+separate factory region. Squaring-up leftovers (e.g. 13 qubits -> 16
+positions) are dead data patches, exactly as in the binary.
+
+**The n + k chip.** Both simulators take RESCQ's grid for m = n + k
+qubits: the first m positions (row-major) are live, the rest are
+RESCQ's dead positions. A dead patch is unusable for anything (no
+gate, no host, no routing, no preparation); its bus tiles are ordinary
+bus tiles. Each extra ancilla is one position — a 4-tile unit of patch
+plus bus tiles — but the chip grows only when the near-square grid
+needs another row or column of positions, and then by that whole row
+or column; an extra position that fits in the current grid's leftovers
+costs no new tiles.
+
+* **C++ baseline:** data qubit q at position q (RESCQ's own rule); the
+  k extra live positions behave like dead patches — the baseline has
+  no hosts, so they only contribute their bus tiles to routing.
+* **hybrid** (`Engine._build_layout`): the n data qubits take the live
+  positions closest to the centre of the live positions (centre =
+  their mean; Manhattan distance). A distance shell that is only
+  partly needed is taken round-robin by direction (up, right, down,
+  left; an exact diagonal alternates between vertical and horizontal)
+  so the region stays balanced. Qubit q sits at the q-th region
+  position in row-major order (RESCQ's numbering rule applied to the
+  region). The remaining k live positions are HOST patches. Host
+  patches are never routed through and never used for preparation by
+  data qubits; their bus tiles are ordinary.
+
+Host positions are therefore fixed by n and k alone, before any gate
+runs. With k = 0 both chips are exactly RESCQ's chip for n qubits.
+
+### Scheduling core (the RESCQ port, `engine.py`)
+
+The Python re-implementation of RESCQ's scheduling; every rotation
+hybrid does not relocate takes this standard path. One event-driven
+step at each popped event time t:
+
+1. release hosts whose fold MX ended by t; publish every measurement
+   whose interval ended by t (the raw outcome is sampled at this point
+   and not before; deterministic order: end time, then gid, then
+   insertion); rebuild the busy-weighted MST every 100 cycles (Kruskal
+   over bus tiles, edge weight = max endpoint busy over the last 100
+   cycles; data, host and dead patches are not bus tiles and never
+   enter the tree);
+2. advance every live gadget — commit a published rung bit once its
+   effective frame bits are resolved, run speculative prep during
+   stalls and pending windows (bounded by `STALL_RELEASE`), inject a
+   ready rung, run the Clifford tail, fold;
+3. build frontiers from each wire queue's head (a CNOT requires both
+   wires' heads and both data tiles idle), ordered by
+   (−pendingGates, qubitId); CNOTs are processed before rotations;
+4. CNOTs: `_connect` evaluates 4 rotation hypotheses x Z/X-edge
+   endpoint candidates, DFS-routes each over the current MST, and
+   claims the earliest-start path on every tile's queue; the CNOT
+   executes when every path tile is idle and first-in-queue (2 cycles
+   on the whole path; patch rotations 3 cycles each, performed with an
+   adjacent ancilla partner); a path blocked ≥ `REROUTE_AFTER` = 200
+   releases its claims and reroutes; if no tree path exists the CNOT
+   defers to the next MST rebuild;
+5. rotations: a relocation attempt first (host selection below; a
+   completed or decision-pending rotation never relocates); otherwise
+   the standard ladder:
+   * **candidates** (`_single_qubit_candidates`, RESCQ's
+     `_getAncillasOfSingleQubitGate`): the two Z-side neighbours (ZZ,
+     1-cycle injection); for a non-Clifford gate every X-side
+     neighbour acts as a CORNER paired with the corner's two
+     neighbours along the data's Z axis — a right-angle hop, so the
+     site is diagonal to the data tile (L, 2-cycle injection: a
+     bent-patch step plus the merge); a Clifford gate uses the X-side
+     neighbours directly;
+   * **racing**: JIT preparations on every free candidate (the gate
+     `max(freeInfoTime, now − E[prep]) <= now` decides when they may
+     start; they start at the current time, never back-dated); among
+     USABLE copies (state ready; any corner owned and idle) the
+     EARLIEST-FINISHED preparation wins, ties on coordinates, and
+     losers are discarded only when a usable winner injects;
+   * **decision**: a non-Clifford injection samples and publishes its
+     outcome when the interval ends; the frame tracker decides —
+     success iff `s xor parity(effective frame) == 0`, stalling until
+     every realized dependency's fold has published (with no realized
+     dependency, always the case with `host_cap=0`, the decision is
+     the raw bit at the injection's end). On failure theta doubles and
+     the ladder repeats; a Clifford residual is executed as a real
+     2-cycle Clifford; original-circuit Cliffords bill the same 2
+     cycles, deterministic, no outcome.
+
+Billing constants (logical cycles): ZZ inject 1, corner-L inject 2,
+Clifford 2, CNOT completion 2, patch rotation 3, open 1, fold MX 1,
+MST period 100, preparation = sampled rounds / d.
+
+### C++ baseline (`baseline/`)
+
+**What it is.** RESCQ's `rescq` scheduler (DynamicStarArchitecture)
+with one behavioural change: when a non-Clifford injection fails and
+its doubled angle is Clifford (every pi/4-type rotation), the
+correction is executed and billed instead of skipped. RESCQ's
+`RzGate::setSucceeded` forces success whenever the post-doubled angle
+is Clifford, so the outcome is never sampled and the S/Sdg correction
+never runs. It also takes the config key `extra_ancilla = k` (default
+0): the grid is sized for n + k qubits, and the positions beyond the
+circuit's qubits stay dead exactly like RESCQ's own rounding leftovers
+(no gate ever names them; their bus tiles route). No gate is added to
+the circuit.
+
+**How it is built** (`baseline/build.sh`; RESCQ is never modified):
+
+* `baseline/Gate.cpp` and `baseline/BaseStarArchitecture.cpp` are
+  complete copies of the RESCQ files with one edit each:
+  `RzGate::setSucceeded` stores the value it is given (no Clifford
+  forcing); `_executeRzGate` records `wasNonClifford` before doubling
+  the angle, draws the success coin exactly where RESCQ draws it
+  (identical random-number stream), and calls
+  `setSucceeded(wasNonClifford ? coin : true)`.
+* `baseline/main.cpp` is a complete copy of `RESCQ/simulator/main.cpp`
+  with two changes: a block that reads `extra_ancilla` and rejects
+  negative values (exit code 1), and the two sizing lines, which
+  compute `per_row = ceil(sqrt(n + k))`, `per_col =
+  ceil((n + k)/per_row)` instead of the same formula with n;
+  everything after them (`numQubits =
+  per_row·per_col`, the architecture constructor, the dead positions)
+  is RESCQ's code unchanged. Without the key, or with k = 0, the
+  sizing is RESCQ's.
+* `sim` compiles only these three files (RESCQ's own compiler flags
+  from `RESCQ/build/compile_commands.json`; RESCQ's unmodified
+  headers).
+  Every other translation unit — `Config`, `LogicalQubit` and the
+  Dynamic/Static/AutoBraid schedulers — is linked from RESCQ's
+  original prebuilt object files, so the scheduler's routing, MST and
+  step loop are RESCQ's machine code. Calls from the original
+  DynamicStarArchitecture object into the base class resolve at link
+  time to the copied files.
+* Whole-file copies because the linker substitutes one object file at
+  a time (copying only the edited functions would leave duplicate
+  definitions); not subclassing, because the changed functions are
+  non-virtual. Identical headers keep class layouts and vtables
+  compatible with the prebuilt objects; the changed functions are
+  out-of-line, so no prebuilt object holds a stale inlined copy;
+  `setSucceeded` has exactly one call site, inside the patched file.
+* `build.sh` also builds `baseline/sim_pristine_rebuild`: RESCQ's
+  unmodified Gate.cpp and BaseStarArchitecture.cpp recompiled with the
+  same flags and linked with RESCQ's prebuilt objects, including its
+  own main — to separate build effects from patch effects.
+
+**Behaviour versus RESCQ**, by the rotation's class before / after
+doubling (the injection's duration is decided from the pre-doubling
+class in both programs):
+
+| before | after | RESCQ | C++ baseline |
+|---|---|---|---|
+| non-Clifford | non-Clifford | coin | coin (same) |
+| non-Clifford | Clifford (pi/4-type) | forced success | **coin; failure -> 2-cycle Clifford correction** |
+| Clifford (incl. Hadamard) | Clifford | success | success (same) |
+| Clifford | non-Clifford | coin | success (see edge case) |
+
+After a failed pi/4-type injection the gate holds a Clifford angle and
+is not done — exactly the state of an input `rz(pi/2)`, so the
+correction runs through RESCQ's unchanged Clifford path: zero-length
+preparation (no random draw), direct neighbours only, `CLIFFORD_TIME`
+= 2 cycles, deterministic success — the price RESCQ itself bills for
+any circuit Clifford. Its orientation needs no sign: the baseline
+relocates nothing, so the frame parity f is always 0 and the stored
+angle is the operator.
+
+**Known edge case (fix proposed, not applied).** RESCQ classifies an
+angle as Clifford when `|fmod(theta, pi/2)| <= 1e-6`. An angle
+(2m+1)·pi/2 + delta with 5e-7 < delta <= 1e-6 is Clifford before
+doubling but non-Clifford after; RESCQ samples a coin there (and on
+failure runs a ladder of tiny rotations), the baseline completes it.
+The one-line fix `setSucceeded(wasNonClifford ? coin :
+(rzGate->isNonClifford() ? coin : true))` would make the pi/4-type row
+the only difference.
+
+**RESCQ properties that shape how it is run** (RESCQ is execute-only,
+so these are worked around, not fixed; the baseline inherits them):
+
+1. *Nondeterministic schedules*: the MST edge set is an
+   `unordered_set` keyed by `AncillaQubit*` pointers (boost::hash), so
+   tie-breaks depend on memory addresses, which macOS ASLR randomises
+   per process — the same circuit and seed can schedule differently in
+   different processes. Any change in heap allocations before the
+   architecture is built (even one more config lookup) shifts these
+   tie-breaks.
+2. *Memory leak*: `main.cpp` allocates an architecture per seed and
+   never deletes it, so in a multi-circuit run each circuit's heap —
+   and with it the tie-breaks — depends on the circuits run before it.
+3. *Hang on 1-qubit circuits*.
+
+**How it is run.** Each circuit alone in its own process (property 2),
+several independent processes per setting (property 1), mean over all
+runs, SEM over the per-seed averages; the only parsed output is the
+repeated line `Done in <float> cycles`. `baseline_cpp.cpp_baseline(
+gates, d, seeds, sim=SIM)` writes the gate list in RESCQ format, runs
+one process and returns the per-seed makespans at k = 0 (it writes no
+`extra_ancilla` key, so RESCQ's default sizing applies);
+`sim=PRISTINE_SIM` runs the unmodified RESCQ binary the same way.
+`experiment_ancilla_nk.py` has its own runner of the same shape that
+adds `extra_ancilla = k` to the config. Direct use: `baseline/sim
+config.cfg`, same CLI and config format as RESCQ (`scheduler =
+"rescq"`, optional `extra_ancilla`).
+
+### Relocation gadget
+
+For a general rz carrying a frame annotation:
+
+* **OPEN** (1 cycle): a ZZ merge billed simultaneously on the data
+  patch, the opening corridor (a BFS path of simultaneously free bus
+  tiles from the data tile's Z edge to the host; empty when the host
+  is adjacent) and the host; outcome m0; the wire pops immediately so
+  successors flow.
+* **LADDER** on the host. The host is an ordinary surface-code patch
+  whose Z axis is fixed when it is created at the open (the boundary
+  facing the opening must be Z — a free choice at creation, binding
+  ever after). Resource-state generation (`_host_candidates`) is
+  RESCQ's racing policy re-anchored at the host, orientation-aware:
+  the two Z-axis neighbours are ZZ sites (1-cycle injection); the
+  X-boundary sides are reachable only through the L tier — the X-side
+  neighbour acts as a corner (claimed even while busy, checked free
+  only at injection) with the state grown on the corner's two
+  neighbours along the host's Z axis, diagonal to the host (2-cycle
+  injection). Each racing copy's preparation time is sampled
+  independently (factory model, rounds / d); the earliest usable copy
+  is injected and every other copy is discarded that instant (claims
+  released, intervals truncated with `prep_trunc` markers); contested
+  tiles belong to whoever claimed first.
+  Each rung's joint ZZ outcome s'_k and resource MX outcome x'_k are
+  sampled and published together when the injection interval ends.
+  Rung k terminates iff `s'_k xor m0 xor parity(effective frame) ==
+  0`, decided by the frame tracker from published bits only. A failed
+  rung whose doubled angle is Clifford ends the ladder in the 2-cycle
+  TAIL, which may use either boundary's direct neighbour and executes
+  Rz((−1)^(m0 xor f) · theta_stored) on the host (see "Clifford
+  correction sign"); the tail decision waits for the in-flight rung's
+  publication so its bit still enters the frame log. RESCQ's
+  speculation rule applies: the doubled-angle preparation races during
+  frame stalls and pending windows (outcome-independent); the frame
+  gates only branch commitment.
+* **FOLD** (1-cycle MX): the raw host MX outcome m is sampled and
+  published when the MX completes, and the frame tracker forms the
+  label **M = m xor (xor of all x'_k)** from the published resource-MX
+  bits of the rungs. `resolved[label] = M` exists only from the fold's
+  completion; residue Z^M enters the frame; the host is released when
+  the MX completes.
+
+Frame tracking is PBCModel's own: labels come from `compile_frames`
+(read-only import from GateModel); **effective-crit pruning** keeps
+only criterion bits whose source rotation actually relocated
+(realized), so commitments wait only on realized, unresolved bits.
+
+### Host selection (`hybrid`)
+
+Host positions are fixed by the layout (above). Which host a rotation
+gets is decided at run time by `_pick_host`, greedily: a host is
+granted whenever one is available. Input: the rotation g at its wire
+front and its data tile dq. Output: a host patch plus opening
+corridor, or "run standard".
+
+1. **Reachable free hosts.** BFS over the currently free bus tiles
+   from dq's Z-side neighbours (the opening attaches at the Z
+   boundary). A host is a candidate when it is idle (not hosting, no
+   queued claim, not busy) and one of its four neighbours was reached;
+   the nearest such neighbour (BFS depth) is the ENTRY, and it fixes
+   the host's Z axis (entry above/below -> vertical). A candidate also
+   needs at least one resource tile available to it.
+2. **Scarcity arbitration.** With A candidates, the general rotations
+   ready at this instant are ranked by **weighted coheight** (longest
+   remaining weighted path to the DAG sink; cx 2 on both wires, h 2,
+   Clifford rz 2, general rz 4; computed once on the wire-order DAG;
+   ties on gid); g gets a host only if it is among the top A.
+3. **Non-blocking choice.** With one candidate it is taken. Otherwise
+   the host minimising (hosts cut off, corridor length, position
+   index) wins:
+   * *hosts cut off* (`_hosts_cut_off`) = the number of OTHER idle
+     hosts that would be left with no path to the data if this
+     candidate were granted. It is computed on the static chip:
+     blocked tiles are the data, host and dead patches plus the
+     RESOURCE TILES (`_host_footprint`) of every active host and of
+     the candidate — a host's resource tiles are exactly the tiles its
+     preparation may claim: its 2 Z-side neighbours, its 2 X-side
+     corners and the 2 tiles beside each corner along the Z axis
+     (diagonal to the host), up to 8. A path starts at any data
+     qubit's Z-side bus tile; an idle host counts as reachable if a
+     bus tile next to it is reached. Transient occupancy (routes,
+     preparations in progress) is ignored by design;
+   * *corridor length* = BFS depth of the entry;
+   * *position index* = the host's row-major position (deterministic
+     tie-break).
+
+A denied rotation starts the standard on-wire ladder at once and
+retries relocation at every step while it runs, until it succeeds or
+only a Clifford correction remains. Only the gadget that owns a host
+touches it (open, rungs, tail, fold). There are no reservations and no
+prefetch.
+
+**`old_hybrid`** (`engine_old_hybrid.py`, the preserved pre-redesign
+engine): hosts on SLOT tiles of a grid laid out for `n + extra_slots`
+qubits, where every phantom position (requested extras plus RESCQ's
+natural leftovers) becomes a slot, so even `extra_slots = 0` can have
+hosts; idle slots are routing fabric but not preparation sites; the
+same coheight arbitration, then the nearest reachable free slot. It
+keeps its original L-tier geometry (the hop past the corner goes
+straight on, so it never yields a site).
+
+## Physical rules the scheduler obeys
+
+A schedule is physical iff every billed tile interval could be carried
+out by a real lattice-surgery device. The engine is built to preserve
+all of the following:
+
+1. **No double occupancy** — two operations never overlap on one tile.
+   A dead patch is never touched; a host patch is touched only by its
+   own gadget's open, rungs, tail and fold — never by routing or
+   another qubit's preparation.
+2. **Exact durations** — every operation bills exactly its physical
+   time (the constants above); no compressing, stretching or zero-cost
+   operations.
+3. **No retroactive freeing** — truncating a tile's busy interval is
+   legal only for one's own preparation (a discarded magic-state copy)
+   and leaves a `prep_trunc` marker; an interval someone else billed is
+   never freed.
+4. **Exactly-once execution** — every input gate completes exactly
+   once: a relocated rotation never also runs its standard ladder; no
+   gate is dropped; all queues are empty and all tiles idle at the
+   reported makespan.
+5. **Real resources, right boundaries** — an injection only consumes a
+   magic state whose preparation finished on an adjacent tile, and the
+   joint measurement's operators terminate on boundaries of the right
+   type: a Z-type merge cannot end on an X boundary. Region
+   initialisation and region shape are free (a single merge through
+   any corridor is 1 cycle); boundary type at the terminals is the cost
+   driver — hence Z-axis ZZ injections at 1 cycle, X sides only via the
+   2-cycle L tier (corner plus a site diagonal to the anchor), and
+   patch rotation at 3 cycles with an adjacent-ancilla workspace.
+6. **Causality** — no measurement-dependent branch before its inputs
+   exist: every outcome is published at its interval's end; ladder
+   commitment (terminate vs correct) waits for every realized,
+   unresolved frame bit of its criterion; every label folds exactly
+   once. Speculation may prepare for both branches but never commit
+   one early.
+7. **Exclusive tenancy** — while a gadget owns its host, no foreign
+   operation touches that tile; a host frees when its fold MX
+   completes, not when it starts.
+8. **Claim-queue discipline** — tile queues are mutexes: an operation
+   bills a tile only while it is the queue head and the tile is idle;
+   re-owning a claim preserves its queue position or yields.
+9. **Specified corrections** — every billed Clifford correction names
+   the operator it executes: one `clifford_ops` entry on its billed
+   interval and tile, issued no earlier than the failing decision that
+   fixes its sign.
+
+**Liveness.** The rules forbid illegal schedules; the scheduler must
+also never deadlock. The circular-wait families — camped CNOT ↔ host
+prep sites, speculative claims ↔ their own rotation's corridor, host
+tenancy ↔ tail candidates claimed by waiting CNOTs, and two gadgets
+corner-blocking each other's L pairs — are broken by bounded
+speculation (`STALL_RELEASE` = 200), the 200-cycle reroute, route
+deferral, and the usable-winner rule (an L pair can win a race only
+when its corner is owned and idle; losers are never cleared before a
+usable winner exists). Every such intervention is counted in `stats`.
+
+## Differences from the C++ scheduler
+
+1. `REROUTE_AFTER = 200` — blocked CNOT paths release and reroute (the
+   C++ keeps paths sticky forever); a liveness guard for runs with
+   parked hosts.
+2. MST tie order — the C++ sorts equal-weight edges by raw pointer
+   values (irreproducible by design), and the binary has its own
+   wake-granularity idle gaps; the port uses a deterministic order and
+   exact event times.
+3. Host-anchored preparation candidates — Z-axis neighbours are
+   1-cycle ZZ sites, the X sides only via the 2-cycle L tier (corner
+   claimed even while busy, free only at injection); tails may use
+   either boundary (2 cycles covers the bend).
+4. Host patches are never MST vertices or corridor tiles, idle or
+   active; only bus tiles route.
+5. Route deferral — a CNOT with no tree path defers to the next MST
+   rebuild (counted in `stats["route_defer"]`).
+6. Bounded speculation `STALL_RELEASE = 200` — a commitment stall
+   older than 200 cycles drops its speculative prep claims, re-armed
+   at commitment.
+7. RNG streams differ from the C++ (prep draws via the `rz_factory`
+   port, coins via an independent stream), so the port matches the
+   binary statistically, never bitwise.
+8. `prep_trunc` markers for every truncated preparation.
+9. Host release at fold end.
+10. Measurement completion model — every raw outcome (m0; s'_k and
+    x'_k together; m; standard s) is sampled and published only when
+    its measurement interval ends, recorded in `meas_record`, and
+    consumed solely by the frame tracker.
+11. Racing winner = earliest preparation completion among usable
+    pairs, coordinate tie-break. The binary's loop keeps the last
+    eligible candidate in claim order (which also prefers 2-cycle L
+    pairs over simultaneously ready 1-cycle ZZ copies).
+12. Usable-winner rule for standard injection — a candidate is
+    selected only if its state is ready and any corner is owned and
+    idle; losers are discarded only when a usable winner injects. The
+    binary selects the last free primary ignoring the corner and
+    clears the losers before validating it.
+13. Physical standard-injection semantics — completed rotations never
+    relocate; standard outcomes publish at the injection's end and the
+    branch is decided by `s xor parity(effective frame)`, stalling on
+    unresolved realized dependencies; every non-Clifford injection
+    draws an outcome and a Clifford residual is executed (as
+    Rz((−1)^f · theta), recorded in `clifford_ops`) at the binary's own
+    2-cycle Clifford price. The binary (`RzGate::setSucceeded`)
+    instead forces success whenever the post-doubled angle is Clifford;
+    the C++ baseline implements the same correction (and only that) on
+    RESCQ's own code.
+
+## Experiment (`experiment_ancilla_nk.py`)
+
+For every circuit (4 MQT and 24 QASMBench circuits in Clifford+Rz),
+code distance d ∈ {3, 13} (p = 1e-3) and every k = 0..n:
+
+* baseline(k): the C++ baseline with `extra_ancilla = k`, 4 independent
+  processes x seeds 0..24;
+* hybrid(k): `simulate(..., extra_ancilla=k)`, seeds 0..99;
+* pristine RESCQ at k = 0 under the baseline's protocol (reference);
+* improvement(k) = 100 x (baseline(k) − hybrid(k)) / baseline(k), its
+  first-order SEM, the best over k = 1..n (ties to the smaller k) and
+  every k within one combined SEM of the best.
+
+Options: `--replot` redraws the plots from the stored JSONs;
+`--arms cpp` or `--arms hybrid` runs one arm only (publishing needs
+both); `--seeds N --cpp-seeds N --only a,b --out DIR` for small runs.
+Finished settings are cached in `runs_cache.jsonl` (resumable); a cache
+holding other run counts is refused.
+
+Outputs (`results/physical/ancilla_nk/`): `ancilla_nk_d<d>.json` (every
+number, per-run makespans included), `ancilla_nk_d<d>.csv` (one row per
+circuit: pristine, baseline and hybrid at k = 0, k*, tiles, baseline and
+hybrid at k*, the improvement, its SEM, the k within 1 SEM),
+`bar_d<d>.png` (baseline vs hybrid at k*, pristine dash) and
+`lines_d<d>.png` (both arms over k = 0..n, one panel per circuit).

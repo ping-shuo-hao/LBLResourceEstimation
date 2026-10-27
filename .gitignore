@@ -1,29 +1,88 @@
-# Python
+# ---- environments, caches, OS ---------------------------------------------
 .venv/
+.venv-mqt/
 __pycache__/
 *.py[cod]
-*.egg-info/
-.eggs/
-dist/
-build/
-
-# Old split estimator folders (superseded by qualtran_estimator.py / azure_estimator.py)
-estimation/logical/
-estimation/physical/
-
-# TRBO submodule (not part of base version)
-synthesis/trbo/
-synthesis/trbo_synthesizer.py
-
-# Generated test outputs
-tests/qft3_comparison_results*.txt
-tests/qft3_callgraph*.svg
-tests/qft3_comparison_results.txt
-tests/*.csv
-tests/*.png
-
-# TRBO circuits
-data/circuits/*_trbo.qasm
-
-# OS
+.pytest_cache/
+.coverage
 .DS_Store
+.claude/
+.vscode/
+Screenshot*.png
+*.zip
+
+# ---- external repositories: referenced by URL + commit in README.md -------
+# (PureMagic is a git submodule pinned in .gitmodules; RESCQ/ is vendored, MIT)
+QASMBench/
+FTCircuitBench/
+
+# ---- external review outputs (not experiment data) ------------------------
+qasmbench_hybrid_results_v1_*/
+pbc_nk_results_*/
+
+# ---- build outputs and test dumps inside teleportation/ -------------------
+teleportation/PBCModel/baseline/obj/
+teleportation/PBCModel/baseline/tmp_tests/
+teleportation/GateModel/Design/results/volume_variants/code_*/
+
+# ---- scratch: keep the experiment code, write-ups and plots; not the runs --
+scratch/*
+!scratch/pbc_routing/
+scratch/pbc_routing/*
+!scratch/pbc_routing/*.py
+!scratch/pbc_routing/*.md
+!scratch/pbc_routing/*.png
+
+# ---- circuits: only the files the tests and the n + k experiments load ----
+# (12 MQT Clifford+Rz circuits; the 34 QasmBench Clifford+Rz circuits named
+#  in teleportation/PBCModel/experiment_ancilla_nk.py; the supermarq set is
+#  inside RESCQ/circuits). Everything else under data/ is regenerable input.
+data/*
+!data/circuits/
+data/circuits/*
+!data/circuits/mqt/
+data/circuits/mqt/*
+!data/circuits/mqt/Clifford+Rz/
+data/circuits/mqt/Clifford+Rz/*
+!data/circuits/mqt/Clifford+Rz/*.qasm
+!data/circuits/QasmBench/
+data/circuits/QasmBench/*
+!data/circuits/QasmBench/Clifford+Rz/
+data/circuits/QasmBench/Clifford+Rz/*
+# the 28-circuit default set (24 QasmBench; the 4 MQT ones are above)
+!data/circuits/QasmBench/Clifford+Rz/qft_n18.qasm
+!data/circuits/QasmBench/Clifford+Rz/pea_n5.qasm
+!data/circuits/QasmBench/Clifford+Rz/qpe_n9.qasm
+!data/circuits/QasmBench/Clifford+Rz/ising_n10.qasm
+!data/circuits/QasmBench/Clifford+Rz/ising_n26.qasm
+!data/circuits/QasmBench/Clifford+Rz/vqe_uccsd_n4.qasm
+!data/circuits/QasmBench/Clifford+Rz/qaoa_n3.qasm
+!data/circuits/QasmBench/Clifford+Rz/adder_n10.qasm
+!data/circuits/QasmBench/Clifford+Rz/bigadder_n18.qasm
+!data/circuits/QasmBench/Clifford+Rz/multiply_n13.qasm
+!data/circuits/QasmBench/Clifford+Rz/multiplier_n15.qasm
+!data/circuits/QasmBench/Clifford+Rz/sat_n7.qasm
+!data/circuits/QasmBench/Clifford+Rz/sat_n11.qasm
+!data/circuits/QasmBench/Clifford+Rz/hhl_n7.qasm
+!data/circuits/QasmBench/Clifford+Rz/gcm_h6.qasm
+!data/circuits/QasmBench/Clifford+Rz/qram_n20.qasm
+!data/circuits/QasmBench/Clifford+Rz/simon_n6.qasm
+!data/circuits/QasmBench/Clifford+Rz/qf21_n15.qasm
+!data/circuits/QasmBench/Clifford+Rz/swap_test_n25.qasm
+!data/circuits/QasmBench/Clifford+Rz/basis_test_n4.qasm
+!data/circuits/QasmBench/Clifford+Rz/fredkin_n3.qasm
+!data/circuits/QasmBench/Clifford+Rz/toffoli_n3.qasm
+!data/circuits/QasmBench/Clifford+Rz/teleportation_n3.qasm
+!data/circuits/QasmBench/Clifford+Rz/wstate_n3.qasm
+# the wide set (--set wide)
+!data/circuits/QasmBench/Clifford+Rz/ising_n34.qasm
+!data/circuits/QasmBench/Clifford+Rz/adder_n28.qasm
+!data/circuits/QasmBench/Clifford+Rz/knn_n41.qasm
+!data/circuits/QasmBench/Clifford+Rz/swap_test_n41.qasm
+!data/circuits/QasmBench/Clifford+Rz/ising_n66.qasm
+!data/circuits/QasmBench/Clifford+Rz/qft_n29.qasm
+!data/circuits/QasmBench/Clifford+Rz/knn_n67.qasm
+!data/circuits/QasmBench/Clifford+Rz/adder_n64.qasm
+!data/circuits/QasmBench/Clifford+Rz/swap_test_n83.qasm
+!data/circuits/QasmBench/Clifford+Rz/qft_n63.qasm
+!data/circuits/QasmBench/Clifford+Rz/_manifest.csv

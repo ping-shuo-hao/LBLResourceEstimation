@@ -170,6 +170,8 @@ def volumes(data, arm, name, n, ks, seeds):
 
 
 def summarize(arms, seeds):
+    if "A0" not in arms:          # every change is relative to the reference
+        arms = ["A0"] + list(arms)
     data = load()
     rows = {}
     for name in PATHS:

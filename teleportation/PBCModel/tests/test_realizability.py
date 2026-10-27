@@ -11,8 +11,10 @@ and the engine's final state are checked for:
   R1  no two operations overlap on any tile (zero-length prep intervals
       and shared endpoints are legal: an op may start the instant another
       ends);
-  R2  every gate of the circuit completed exactly once (counts per kind),
-      every data queue is empty, nothing is busy past the reported end;
+  R2  every gate of the circuit completed exactly once (counts per kind;
+      the two CNOTs of a fused triple complete through the fusion and
+      are not in stats["CNOT"], see R11), every data queue is empty,
+      nothing is busy past the reported end;
   R3  every injection/open/rung/tail/mx lies inside the run span and has
       the exact billed duration from the RESCQ constants;
   R4  every gadget reached 'done'; every host tile was
@@ -38,6 +40,15 @@ and the engine's final state are checked for:
       the corner along the Z axis, diagonal to the host (RESCQ's
       right-angle L hop; corrected 2026-10-08 -- R10 had encoded the
       engine's former straight hop, which never fired).
+  R11 ZZ fusion (2026-10-26): every committed fusion (gid1, gid3, gid2)
+      names a cx / rz / cx of the circuit with the same (control,
+      target) and the rz on the target; gid2 owns exactly one gadget and
+      never injected standard; gid1 and gid3 never ran the CNOT path and
+      each has exactly one zero-length "fused_cx" record on its data
+      tile (control for gid1, target for gid3) at the open's start; the
+      open of gid2 covers BOTH data tiles for OPEN_TIME; every cx of the
+      circuit completed exactly once -- CNOT-path gids and fused gids
+      partition the cx gids.
 """
 
 from __future__ import annotations
@@ -92,9 +103,11 @@ def audit(eng, cycles, n_rz, n_h, n_cx, gates):
                 prev_end, prev = e, (s, e, tag, gid)
 
     # ---- R2: completion ----------------------------------------------------
+    fused_done = list(getattr(eng, "fused_done", []))   # (gid1, gid3, gid2)
     assert len(eng.stats["Rz"]) == n_rz, (len(eng.stats["Rz"]), n_rz)
     assert len(eng.stats["Hadamard"]) == n_h
-    assert len(eng.stats["CNOT"]) == n_cx
+    assert len(eng.stats["CNOT"]) == n_cx - 2 * len(fused_done), \
+        (len(eng.stats["CNOT"]), n_cx, len(fused_done))
     for q, tile in eng.data.items():
         assert tile.top() is None, f"data queue {q} not empty"
         assert tile.busy_until() <= cycles + EPS
@@ -387,6 +400,43 @@ def audit(eng, cycles, n_rz, n_h, n_cx, gates):
                     (f"gid {gd.gid}: L rung site {site} not a right-angle hop "
                      f"from corner {corner}")
 
+    # ---- R11: ZZ fusion -- the mapping back to the three gates ----------
+    pos = {(t.row, t.col): q for q, t in eng.data.items()}
+    by_gid = defaultdict(list)
+    for r, c, s0, e0, tag, gid in eng.events:
+        by_gid[gid].append((r, c, s0, e0, tag))
+    gad_of = {gd.gid: gd for gd in eng.gadgets}
+    seen = set()
+    for g1, g3, g2 in fused_done:
+        assert not ({g1, g3, g2} & seen), (g1, g3, g2)
+        seen |= {g1, g3, g2}
+        a, b = gates[g1][1], gates[g1][2]
+        assert gates[g1][0] == "cx" and gates[g3] == gates[g1] \
+            and gates[g2][0] == "rz" and gates[g2][1] == b, (g1, g3, g2)
+        assert g2 in gad_of, f"fused rz {g2} has no gadget"
+        evs2 = by_gid.get(g2, [])
+        assert not any(ev[4] == "inject" for ev in evs2), \
+            f"fused rz {g2} also injected standard"
+        opens = [ev for ev in evs2 if ev[4] == "open"]
+        on_data = {pos[(r, c)] for r, c, s0, e0, _ in opens if (r, c) in pos}
+        assert on_data == {a, b} \
+            and len({(s0, e0) for *_, s0, e0, _ in opens}) == 1, (g2, on_data)
+        t0 = opens[0][2]
+        assert all(abs(e0 - s0 - OPEN_TIME) < 1e-6 for _, _, s0, e0, _ in opens)
+        for gid, q in ((g1, a), (g3, b)):
+            evs = by_gid.get(gid, [])
+            assert not any(ev[4] == "cnot" for ev in evs), \
+                f"fused cx {gid} also ran the CNOT path"
+            fc = [ev for ev in evs if ev[4] == "fused_cx"]
+            assert len(fc) == 1 and pos.get(fc[0][:2]) == q \
+                and abs(fc[0][2] - t0) < EPS and fc[0][2] == fc[0][3], (gid, fc)
+    cx_all = {i for i, g in enumerate(gates) if g[0] == "cx"}
+    cx_norm = {gid for gid, evs in by_gid.items()
+               if any(ev[4] == "cnot" for ev in evs)}
+    cx_fused = {g for g1, g3, _ in fused_done for g in (g1, g3)}
+    assert cx_norm.isdisjoint(cx_fused) and cx_norm | cx_fused == cx_all, \
+        (len(cx_norm), len(cx_fused), len(cx_all))
+
 
 # ---- seeded R8 violations (shared with test_operator_replay) ---------
 # Each corrupts the clifford_ops record as the engine appends it;
@@ -487,7 +537,10 @@ def _negative_controls():
     t_kw = dict(extra_ancilla=1, coins=[1, 0, 0, 0])
     c_gates = [("rz", 1, 0.3), ("h", 1), ("rz", 1, math.pi / 4)]
     c_kw = dict(extra_ancilla=1, host_cap=1,  # M_A=1, s_B=0: f=1, failed
-                coins=[0, 1, 0, 0, 0, 1, 0])
+                # completion order re-probed 2026-10-26 (light host
+                # footprint): B's standard outcome publishes at 7, before
+                # A's fold at 8, so s_B precedes M_A in the script
+                coins=[0, 1, 0, 0, 0, 0, 1])
 
     def scripted(cls, gates, coins, **kw):
         eng = cls(4, gates, seed=0, record_events=True, **kw)
@@ -564,13 +617,17 @@ def _negative_controls():
     nq, gates = load_rescq_circuit(p)
     cnt = (sum(g[0] == "rz" for g in gates), sum(g[0] == "h" for g in gates),
            sum(g[0] == "cx" for g in gates))
-    for cls, name, why in ((PrepOnHosts, "preparation on hosts",
-                            "host patch"),
-                           (DataAnchoredHostPrep, "host prep off its axis",
-                            "rung")):
+    # PrepOnHosts needs STANDARD non-Clifford preparations to fire; with
+    # k = n hosts the 2026-10-26 engine relocates every general rotation,
+    # so that control runs with host_cap=2 (re-probed: 10 seeded offers
+    # per run, caught on the first)
+    for cls, name, why, cap in ((PrepOnHosts, "preparation on hosts",
+                                 "host patch", 2),
+                                (DataAnchoredHostPrep, "host prep off its axis",
+                                 "rung", None)):
         caught = False
         for seed in range(6):
-            eng = cls(nq, gates, seed=seed, extra_ancilla=nq,
+            eng = cls(nq, gates, seed=seed, extra_ancilla=nq, host_cap=cap,
                       record_events=True)
             try:
                 cyc = eng.run()
