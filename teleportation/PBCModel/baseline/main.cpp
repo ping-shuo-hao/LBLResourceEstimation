@@ -82,6 +82,15 @@ int main(int argc, char **argv)
         std::cout << "Invalid extra_ancilla: " << (int)extraAncilla << '\n';
         return 1;
     }
+    // PBCModel baseline: runs use seeds first_seed .. first_seed + number_of_runs - 1; 0 (or the key
+    // absent) is RESCQ's 0 .. number_of_runs - 1. Lets independent processes share one experiment's
+    // seeds (each process leaks one architecture per run, so long runs are split across processes).
+    unsigned int firstSeed = config.get_int("first_seed", 0);
+    if ((int)firstSeed < 0)
+    {
+        std::cout << "Invalid first_seed: " << (int)firstSeed << '\n';
+        return 1;
+    }
 
     auto rotationErrorModel = [](double physicalQubitErrorRate, double) -> double
     {
@@ -115,7 +124,7 @@ int main(int argc, char **argv)
         std::map<unsigned int, std::map<unsigned int, double>> ancillaQubitHeatmap;
         BaseStarArchitecture::initStaticStuff(debug, logFile);
         double averageTimeTaken = 0;
-        for (unsigned int seed = 0; seed < numberOfRuns; seed++)
+        for (unsigned int seed = firstSeed; seed < firstSeed + numberOfRuns; seed++)
         {
             BaseStarArchitecture *starArchitecture = nullptr;
             if (scheduler == "static")

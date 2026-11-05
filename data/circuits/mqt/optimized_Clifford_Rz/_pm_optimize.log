@@ -1,0 +1,121 @@
+pm_optimize: PureMagic cliffordt pipeline, epsilon=1e-6
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/qft_5.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 43, Rz 18 -- merged candidate chosen: 12 costly Euler axis(es) needing synthesis (vs 15 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 43, Rz 12 -- Rz: 18 -> 18 (Clifford match/expose) -> 12 (rounded), net -6
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.01s -- gates 43, Rz 12
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 43, Rz 12 -- Rz: 12 -> 12 (Clifford match/expose) -> 12 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.40s -- gates 1794, Rz 0
+  [stage 4: clifford simplification] 0.00s -- gates 1778, Rz 0
+RESULT name=qft_5 qubits=5 gates_in=49 rz_in=24 t_in=0 cx_in=20 gates_opt=43 rz_opt=12 t_opt=6 cx_opt=20 gates_T=1778 t_count=656 t_depth=413 depth_T=1121 error_bound=8.031555918553055e-6
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/qft_5.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/qft_5.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/qaoa_6.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 84, Rz 26 -- merged candidate chosen: 26 costly Euler axis(es) needing synthesis (vs 26 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 84, Rz 26 -- Rz: 26 -> 26 (Clifford match/expose) -> 26 (rounded), net +0
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.01s -- gates 84, Rz 26
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 84, Rz 26 -- Rz: 26 -> 26 (Clifford match/expose) -> 26 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.01s -- gates 4367, Rz 0
+  [stage 4: clifford simplification] 0.00s -- gates 4315, Rz 0
+RESULT name=qaoa_6 qubits=6 gates_in=155 rz_in=26 t_in=0 cx_in=28 gates_opt=84 rz_opt=26 t_opt=0 cx_opt=28 gates_T=4315 t_count=1518 t_depth=534 depth_T=1518 error_bound=1.808977256226931e-5
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/qaoa_6.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/qaoa_6.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/vqe_su2_8.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 178, Rz 93 -- merged candidate chosen: 64 costly Euler axis(es) needing synthesis (vs 64 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 178, Rz 64 -- Rz: 93 -> 93 (Clifford match/expose) -> 64 (rounded), net -29
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.09s -- gates 178, Rz 64
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 178, Rz 64 -- Rz: 64 -> 64 (Clifford match/expose) -> 64 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.24s -- gates 5044, Rz 0
+  [stage 4: clifford simplification] 0.00s -- gates 5014, Rz 0
+RESULT name=vqe_su2_8 qubits=8 gates_in=293 rz_in=64 t_in=0 cx_in=21 gates_opt=178 rz_opt=64 t_opt=0 cx_opt=21 gates_T=5014 t_count=1811 t_depth=233 depth_T=687 error_bound=2.4408177307232143e-5
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/vqe_su2_8.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/vqe_su2_8.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/draper_qft_adder_6.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 52, Rz 22 -- merged candidate chosen: 7 costly Euler axis(es) needing synthesis (vs 9 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 54, Rz 7 -- Rz: 22 -> 17 (Clifford match/expose) -> 7 (rounded), net -15
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.00s -- gates 54, Rz 7
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 54, Rz 7 -- Rz: 7 -> 7 (Clifford match/expose) -> 7 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.01s -- gates 1162, Rz 0
+  [stage 4: clifford simplification] 0.00s -- gates 1150, Rz 0
+RESULT name=draper_qft_adder_6 qubits=6 gates_in=59 rz_in=24 t_in=0 cx_in=24 gates_opt=54 rz_opt=7 t_opt=10 cx_opt=24 gates_T=1150 t_count=408 t_depth=345 depth_T=966 error_bound=4.8309142406145095e-6
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/draper_qft_adder_6.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/draper_qft_adder_6.cliffordt.qasm
+
+##### run 2026-10-28 (qft_57 added, --extra mqt:qft_57)
+pm_optimize: PureMagic cliffordt pipeline, epsilon=1e-6
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/qft_57.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 2959, Rz 1042 -- merged candidate chosen: 984 costly Euler axis(es) needing synthesis (vs 2622 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 2959, Rz 984 -- Rz: 1042 -> 1042 (Clifford match/expose) -> 984 (rounded), net -58
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.16s -- gates 2848, Rz 947
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 2848, Rz 947 -- Rz: 947 -> 947 (Clifford match/expose) -> 947 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.48s -- gates 149684, Rz 0
+  [stage 4: clifford simplification] 0.04s -- gates 148740, Rz 0
+RESULT name=qft_57 qubits=57 gates_in=4707 rz_in=2790 t_in=0 cx_in=1860 gates_opt=2848 rz_opt=947 t_opt=58 cx_opt=1786 gates_T=148740 t_count=53038 t_depth=7524 depth_T=21780 error_bound=6.533099289636226e-4
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/qft_57.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/qft_57.cliffordt.qasm
+
+##### run 2026-11-04 22:46:38: qaoa_64, vqe_su2_128, qnn_128, bmw_quark_cardinality_128
+pm_optimize: PureMagic cliffordt pipeline, epsilon=1e-6
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/qaoa_64.qasm
+  [stage 0: phase-polynomial merge] 0.01s -- gates 6328, Rz 2088 -- merged candidate chosen: 2088 costly Euler axis(es) needing synthesis (vs 2088 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 6328, Rz 2088 -- Rz: 2088 -> 2088 (Clifford match/expose) -> 2088 (rounded), net +0
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.42s -- gates 6328, Rz 2088
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 6328, Rz 2088 -- Rz: 2088 -> 2088 (Clifford match/expose) -> 2088 (rounded), net +0
+  final synthesis: 100%
+  [stage 3: final synthesis] 0.13s -- gates 355300, Rz 0
+  [stage 4: clifford simplification] 0.11s -- gates 351124, Rz 0
+RESULT name=qaoa_64 qubits=64 gates_in=7096 rz_in=2344 t_in=0 cx_in=3920 gates_opt=6328 rz_opt=2088 t_opt=0 cx_opt=3920 gates_T=351124 t_count=124832 t_depth=9705 depth_T=27205 error_bound=1.1906721860150437e-3
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/qaoa_64.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/qaoa_64.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/vqe_su2_128.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 2938, Rz 1533 -- merged candidate chosen: 1024 costly Euler axis(es) needing synthesis (vs 1024 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 2938, Rz 1024 -- Rz: 1533 -> 1533 (Clifford match/expose) -> 1024 (rounded), net -509
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 1.26s -- gates 2938, Rz 1024
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 2938, Rz 1024 -- Rz: 1024 -> 1024 (Clifford match/expose) -> 1024 (rounded), net +0
+  final synthesis: 47%
+  final synthesis: 91%
+  final synthesis: 100%
+  [stage 3: final synthesis] 2.19s -- gates 80212, Rz 0
+  [stage 4: clifford simplification] 0.02s -- gates 79650, Rz 0
+RESULT name=vqe_su2_128 qubits=128 gates_in=4989 rz_in=1536 t_in=0 cx_in=381 gates_opt=2938 rz_opt=1024 t_opt=0 cx_opt=381 gates_T=79650 t_count=28922 t_depth=239 depth_T=810 error_bound=3.834829929319533e-4
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/vqe_su2_128.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/vqe_su2_128.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/qnn_128.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 1406, Rz 767 -- merged candidate chosen: 512 costly Euler axis(es) needing synthesis (vs 512 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 1406, Rz 512 -- Rz: 767 -> 767 (Clifford match/expose) -> 512 (rounded), net -255
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 0.44s -- gates 1405, Rz 512
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 1405, Rz 512 -- Rz: 512 -> 512 (Clifford match/expose) -> 512 (rounded), net +0
+  final synthesis: 64%
+  final synthesis: 91%
+  final synthesis: 100%
+  [stage 3: final synthesis] 2.75s -- gates 40851, Rz 0
+  [stage 4: clifford simplification] 0.01s -- gates 40534, Rz 0
+RESULT name=qnn_128 qubits=128 gates_in=2431 rz_in=768 t_in=0 cx_in=127 gates_opt=1405 rz_opt=512 t_opt=0 cx_opt=127 gates_T=40534 t_count=14698 t_depth=129 depth_T=464 error_bound=1.871646138224496e-4
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/qnn_128.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/qnn_128.cliffordt.qasm
+== /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/Clifford+Rz/bmw_quark_cardinality_128.qasm
+  [stage 0: phase-polynomial merge] 0.00s -- gates 3688, Rz 1390 -- merged candidate chosen: 1405 costly Euler axis(es) needing synthesis (vs 1405 for the alternative)
+  [stage 1: gauge collapse (initial)] 0.00s -- gates 3688, Rz 1277 -- Rz: 1390 -> 1390 (Clifford match/expose) -> 1277 (rounded), net -113
+  windowed resynthesis: 80%
+  windowed resynthesis: 100%
+  [stage 2: windowed resynthesis] 1.51s -- gates 3317, Rz 1277
+  [stage 1: gauge collapse (post stage 2)] 0.00s -- gates 3317, Rz 1277 -- Rz: 1277 -> 1277 (Clifford match/expose) -> 1277 (rounded), net +0
+  final synthesis: 49%
+  final synthesis: 100%
+  [stage 3: final synthesis] 2.02s -- gates 123553, Rz 0
+  [stage 4: clifford simplification] 0.04s -- gates 122724, Rz 0
+RESULT name=bmw_quark_cardinality_128 qubits=128 gates_in=5367 rz_in=1533 t_in=0 cx_in=762 gates_opt=3317 rz_opt=1277 t_opt=0 cx_opt=762 gates_T=122724 t_count=44147 t_depth=7953 depth_T=22424 error_bound=5.656837461319672e-4
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_Rz/bmw_quark_cardinality_128.qasm
+  wrote /Users/luomeili/Desktop/upenn/first year/summer/quantum-resource-estimation/data/circuits/mqt/optimized_Clifford_T/bmw_quark_cardinality_128.cliffordt.qasm

@@ -86,3 +86,7 @@ data/circuits/QasmBench/Clifford+Rz/*
 !data/circuits/QasmBench/Clifford+Rz/swap_test_n83.qasm
 !data/circuits/QasmBench/Clifford+Rz/qft_n63.qasm
 !data/circuits/QasmBench/Clifford+Rz/_manifest.csv
+
+# ---- PM_optimize: the Rust tool is built outside the project (see its README) ----
+PM_optimize/target/
+PM_optimize/bin/

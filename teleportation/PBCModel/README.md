@@ -380,7 +380,14 @@ never runs. It also takes the config key `extra_ancilla = k` (default
 0): the grid is sized for n + k qubits, and the positions beyond the
 circuit's qubits stay dead exactly like RESCQ's own rounding leftovers
 (no gate ever names them; their bus tiles route). No gate is added to
-the circuit.
+the circuit. And it takes `first_seed = s` (default 0): the runs use
+seeds s .. s + number_of_runs − 1 instead of 0 .. number_of_runs − 1,
+so one experiment's seeds can be split over independent processes (one
+seed per process with `number_of_runs = 1`). A run's random draws are
+its seed's wherever it runs; the first run of a process meets a fresh
+heap and later runs the heap leaked by earlier ones (property 2 below),
+so per-seed makespans can differ between the first run of a process and
+the same seed run later in another, but the distribution is the same.
 
 **How it is built** (`baseline/build.sh`; RESCQ is never modified):
 
@@ -392,8 +399,9 @@ the circuit.
   (identical random-number stream), and calls
   `setSucceeded(wasNonClifford ? coin : true)`.
 * `baseline/main.cpp` is a complete copy of `RESCQ/simulator/main.cpp`
-  with two changes: a block that reads `extra_ancilla` and rejects
-  negative values (exit code 1), and the two sizing lines, which
+  with three changes: blocks that read `extra_ancilla` and `first_seed`
+  and reject negative values (exit code 1), the seed loop starting at
+  `first_seed`, and the two sizing lines, which
   compute `per_row = ceil(sqrt(n + k))`, `per_col =
   ceil((n + k)/per_row)` instead of the same formula with n;
   everything after them (`numQubits =
@@ -420,6 +428,9 @@ the circuit.
   unmodified Gate.cpp and BaseStarArchitecture.cpp recompiled with the
   same flags and linked with RESCQ's prebuilt objects, including its
   own main — to separate build effects from patch effects.
+* Each binary is linked to `<name>.new` and renamed into place, an
+  atomic replace: processes already running keep the old file, and no
+  process executes a file overwritten in place (macOS can hang on that).
 
 **Behaviour versus RESCQ**, by the rotation's class before / after
 doubling (the injection's duration is decided from the pre-doubling
@@ -474,9 +485,11 @@ one process and returns the per-seed makespans at k = 0 (it writes no
 `extra_ancilla` key, so RESCQ's default sizing applies);
 `sim=PRISTINE_SIM` runs the unmodified RESCQ binary the same way.
 `experiment_ancilla_nk.py` has its own runner of the same shape that
-adds `extra_ancilla = k` to the config. Direct use: `baseline/sim
-config.cfg`, same CLI and config format as RESCQ (`scheduler =
-"rescq"`, optional `extra_ancilla`).
+adds `extra_ancilla = k` to the config; `experiment_vbasis.py` also
+sets `first_seed`, splitting long runs into processes of consecutive
+seeds that stay within memory. Direct use: `baseline/sim config.cfg`,
+same CLI and config format as RESCQ (`scheduler = "rescq"`, optional
+`extra_ancilla`, `first_seed`).
 
 ### Relocation gadget
 
@@ -845,3 +858,171 @@ hybrid at k = 0, k*, tiles, baseline and hybrid at k*, the improvement,
 its SEM, the k within 1 SEM), `bar_d<d>.png` (baseline vs hybrid at k*,
 pristine dash) and `lines_d<d>.png` (both arms over the swept k, one
 panel per circuit).
+
+## V-basis experiment (`experiment_vbasis.py`)
+
+Space-time volume of five arms per circuit, d = 13, p = 1e-3, ε = 1e-6:
+`puremagic` (PureMagic's scheduler on its own Clifford+T compile),
+`cpp_v` / `cpp_rz` (the C++ baseline on the V+T / Clifford+Rz circuit)
+and `hybrid_v` / `hybrid_rz` (the engine on the same two circuits). The
+inputs are the PureMagic-optimized files of `PM_optimize/` (see its
+README), read only. Per RESCQ-family arm, a k screen (k = 0, 1, 2, 4, …,
+n, 100 seeds each, extended by doubling while the largest k is the best)
+picks the best k, which then runs 1000 seeds; PureMagic runs 1000 seeds.
+The module docstring has the details (volume definition, memory guard,
+the 50k-gate rule for the hybrid's k search).
+
+Sets: `--set default` (the QASMBENCH + WIDE circuits of
+`experiment_ancilla_nk.py`, qft_n63 replaced by qft_57; output
+`results/physical/vbasis/`) and `--set large` (the `LARGE` list below,
+output `results/physical/vbasis_large/`). Every finished batch is cached
+in the output folder's `runs_cache.jsonl`: rerunning the same command
+resumes, and `--replot` rewrites the JSON, CSV and plots from the cache.
+
+### The large set
+
+| circuit | source | n | Rz rotations | Clifford+Rz gates | V+T file gates | PureMagic T |
+|---|---|---|---|---|---|---|
+| dnn_n51 | QasmBench | 51 | 395 | 1,342 | 17,926 | 11,434 |
+| ising_n98 | QasmBench | 98 | 195 | 487 | 13,777 | 11,524 |
+| qugan_n111 | QasmBench | 111 | 657 | 2,949 | 25,375 | 19,601 |
+| swap_test_n115 | QasmBench | 115 | 457 | 1,257 | 8,969 | 7,043 |
+| wstate_n118 | QasmBench | 118 | 234 | 1,638 | 17,820 | 13,704 |
+| knn_129 | QasmBench | 129 | 512 | 1,666 | 10,432 | 7,943 |
+| qaoa_64 | mqt | 64 | 2,088 | 6,328 | 157,260 | 124,832 |
+| vqe_su2_128 | mqt | 128 | 1,024 | 2,938 | 72,613 | 28,922 |
+| qnn_128 | mqt | 128 | 512 | 1,405 | 36,436 | 14,698 |
+| bmw_quark_cardinality_128 | mqt | 128 | 1,277 | 3,317 | 90,439 | 44,147 |
+
+The MQT circuits are MQT Bench 2.2.3 at the INDEP level
+(`data/circuits/mqt/<name>.qasm`), converted to Clifford+Rz with the
+QASMBench converter like qft_57. The hybrid's V arm on qaoa_64,
+vqe_su2_128 and bmw_quark_cardinality_128 exceeds `--max-search-gates`
+(50k gates), so it runs at the minimum-space k without a k search, the
+rule already applied to qft_n63.
+
+### Running on a remote server
+
+Steps for Claude Code (or a person) on another machine. CLAUDE.md
+applies there too. Never modify `RESCQ/`, `PureMagic/`, `baseline/`,
+`engine.py`, `baseline_cpp.py` or `circuits.py`. Never regenerate the
+circuits with `PM_optimize/`, since PureMagic is not fully deterministic
+and the stored files are the experiment's inputs. Put every build output
+in `remote_build/` (repository root) and throwaway runs in `scratch/`.
+
+**1. Files.** Copy the project with rsync, not git, because the
+optimized circuits, `experiment_vbasis.py` and the result caches are
+untracked. Leave out `.venv/`, `PureMagic/target/`, `RESCQ/build/` and
+`remote_build/`. The server needs:
+
+* `teleportation/` (code; `results/physical/vbasis/runs_cache.jsonl` is
+  the smoke test's reference, `results/physical/vbasis_large/runs_cache.jsonl`
+  holds the batches already run on the Mac);
+* the six folders `data/circuits/{QasmBench,mqt}/optimized_Clifford_{Rz,T,V}/`
+  whole (about 65 MB). Per circuit the experiment reads
+  `optimized_Clifford_Rz/<name>.qasm`, `optimized_Clifford_T/<name>.trans0`
+  and `optimized_Clifford_V/<name>_Vgate.qasm`; the smoke test also uses
+  qaoa_n3;
+* `RESCQ/simulator/` and `PureMagic/` sources (to build the two
+  binaries), `CLAUDE.md`, `requirements.txt`.
+
+Check that the inputs are complete:
+
+```bash
+.venv/bin/python - <<'EOF'
+import sys; sys.path[:0] = ["teleportation/PBCModel", "."]
+import experiment_vbasis as X
+missing = [str(X.circuit_path(a, n)) for n in X.LARGE + ["qaoa_n3"]
+           for a in ("hybrid_v", "hybrid_rz", "puremagic") if not X.circuit_path(a, n).exists()]
+print("missing:", missing or "none")
+EOF
+```
+
+**2. Python.** The results were produced with Python 3.14.6:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt psutil==7.2.2
+```
+
+**3. Binaries.** On an Apple-silicon Mac, the copied
+`teleportation/PBCModel/baseline/sim` and
+`PureMagic/target/release/puremagic` run as they are (copy
+`PureMagic/target/release/puremagic` too in that case), and the `--sim` /
+`--pm-bin` options below are not needed. On Linux, build both into
+`remote_build/`:
+
+* C++ baseline: needs g++ with C++17 and the Boost headers (header-only
+  use; add `-I<boost include dir>` if they are not on the default path).
+  This compiles the link set of `baseline/build.sh` from source: the
+  three patched translation units of `baseline/`, everything else
+  unchanged from `RESCQ/simulator/`. Do not run `build.sh`: it hard-codes
+  macOS paths and writes into `baseline/`.
+
+  ```bash
+  mkdir -p remote_build
+  R=RESCQ/simulator; B=teleportation/PBCModel/baseline
+  g++ -std=gnu++17 -O3 -DNDEBUG -Ofast -I"$R" \
+      "$B/main.cpp" "$B/Gate.cpp" "$B/BaseStarArchitecture.cpp" \
+      "$R/Config.cpp" "$R/LogicalQubit.cpp" "$R/StaticStarArchitecture.cpp" \
+      "$R/AutoBraidStarArchitecture.cpp" "$R/DynamicStarArchitecture.cpp" \
+      -o remote_build/sim
+  ```
+
+* PureMagic's scheduler: needs Rust (cargo), a C compiler, `make` and
+  `m4` (GMP is built from source). GMP's build fails under a path that
+  contains a space; if the project path has one, point
+  `CARGO_TARGET_DIR` at a space-free folder instead.
+
+  ```bash
+  (cd PureMagic && CARGO_TARGET_DIR="$PWD/../remote_build/pm_target" \
+      cargo build --release --locked --bin puremagic)
+  # binary: remote_build/pm_target/release/puremagic
+  ```
+
+Pass both to every command below:
+`--sim remote_build/sim --pm-bin remote_build/pm_target/release/puremagic`.
+
+**4. Smoke test** (a few minutes). Run one small circuit and compare it
+with the Mac's results for the same seeds:
+
+```bash
+.venv/bin/python teleportation/PBCModel/experiment_vbasis.py --set default --only qaoa_n3 \
+    --screen 25 --final 25 --workers 4 --out scratch/remote_smoke [--sim ... --pm-bin ...]
+.venv/bin/python teleportation/PBCModel/check_remote_smoke.py scratch/remote_smoke
+```
+
+The hybrid and PureMagic batches must be identical (deterministic per
+seed). The C++ baseline's batches are identical with the macOS binary.
+A Linux build may draw other random numbers, because libstdc++ and
+libc++ implement the distributions differently, so it only has to agree
+in distribution. Do not start the experiment unless the check exits 0.
+
+**5. Run.** One pass over all ten circuits, with the same settings as
+on the Mac. Do not change `--screen`, `--final` or `--chunk`: the cached
+batches are keyed by them. Set the workers to about 90 % of the cores and
+the memory limit to about 80 % of the RAM. The hybrid's workers need
+0.3–2.6 GB each, about 2.6 GB on qaoa_64's V circuit.
+
+```bash
+nohup .venv/bin/python -u teleportation/PBCModel/experiment_vbasis.py --set large \
+    --workers <0.9 x cores> --mem-gb <0.8 x RAM in GB> [--sim ... --pm-bin ...] \
+    >> teleportation/PBCModel/results/physical/vbasis_large/run.log 2>&1 &
+```
+
+* Progress: `grep batches .../vbasis_large/run.log | tail -3`.
+  Problems: `grep -E "BLOCKED|requeued|MEMORY GUARD|Traceback" .../run.log`.
+  A batch stopped or failed three times is listed as BLOCKED at the end.
+  Rerunning the same command retries it and skips everything cached.
+* All screens run before any final, so no circuit finishes early. The
+  slowest batches (the hybrid's V arm at large k, 25 seeds) take 1–2
+  hours each. The estimate is about 500–700 CPU-hours in total, so
+  roughly 6–8 hours on 100 cores with 150–250 GB RAM.
+* Mixing the Mac's cached C++ batches with Linux ones is statistically
+  sound: the seeds are disjoint per batch and step 4 checks that the
+  distribution matches.
+
+When it finishes, `results/physical/vbasis_large/` holds
+`vbasis_d13.json`, `vbasis_d13.csv`, `bar_d13.png` and
+`bar_d13_normalized.png`. Copy the whole folder back, including
+`runs_cache.jsonl` and `run.log`.

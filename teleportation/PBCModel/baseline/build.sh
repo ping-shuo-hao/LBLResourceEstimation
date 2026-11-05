@@ -9,7 +9,13 @@
 #                                       n + k data positions, the k extra
 #                                       ones gate-less (dead) like RESCQ's
 #                                       rounding positions; k = 0 (or the
-#                                       key absent) is RESCQ's own sizing.
+#                                       key absent) is RESCQ's own sizing;
+#                                       and the config key first_seed = s
+#                                       (default 0, added 2026-10-28): runs
+#                                       use seeds s .. s + number_of_runs - 1.
+# Each binary is linked to <name>.new and renamed into place: an atomic
+# replace, so processes already running keep the old file and no process
+# ever executes a file overwritten in place (macOS can hang on that).
 # Every other translation unit is LINKED FROM THE ORIGINAL PREBUILT
 # OBJECTS in RESCQ/build, so the unchanged code is bit-identical by
 # construction. RESCQ/ itself is never modified.
@@ -31,7 +37,8 @@ $CXX -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.s
     "$O/AutoBraidStarArchitecture.dir/AutoBraidStarArchitecture.cpp.o" \
     "$O/DynamicStarArchitecture.dir/DynamicStarArchitecture.cpp.o" \
     "$HERE/obj/Gate.o" "$HERE/obj/BaseStarArchitecture.o" \
-    -o "$HERE/sim"
+    -o "$HERE/sim.new"
+mv -f "$HERE/sim.new" "$HERE/sim"
 echo "built $HERE/sim"
 
 # pristine-rebuild: the UNMODIFIED RESCQ sources for the two shadowed
@@ -47,5 +54,6 @@ $CXX -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX26.2.s
     "$O/AutoBraidStarArchitecture.dir/AutoBraidStarArchitecture.cpp.o" \
     "$O/DynamicStarArchitecture.dir/DynamicStarArchitecture.cpp.o" \
     "$HERE/obj/Gate_pristine.o" "$HERE/obj/Base_pristine.o" \
-    -o "$HERE/sim_pristine_rebuild"
+    -o "$HERE/sim_pristine_rebuild.new"
+mv -f "$HERE/sim_pristine_rebuild.new" "$HERE/sim_pristine_rebuild"
 echo "built $HERE/sim_pristine_rebuild"

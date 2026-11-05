@@ -1,0 +1,18 @@
+[package]
+name = "pm_optimize"
+version = "0.1.0"
+edition = "2024"
+description = "PureMagic's Clifford+T compiler, included by path and unmodified, with the Clifford+Rz circuit that enters its final synthesis exported"
+
+# Dependencies of PureMagic/src/cliffordt (see PureMagic/Cargo.toml); the
+# Cargo.lock here is a copy of PureMagic's so every version matches.
+[dependencies]
+clap = { version = "4.4", features = ["derive"] }
+rayon = "1.10"
+nalgebra = "0.34"
+num-complex = "0.4"
+levenberg-marquardt = "0.15"
+cyclosynth = { path = "../PureMagic/cyclosynth", default-features = false }
+
+[profile.release]
+opt-level = 3
